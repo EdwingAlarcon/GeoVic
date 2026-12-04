@@ -594,6 +594,17 @@ pre.log .e{color:var(--cr);font-weight:600}pre.log .w{color:var(--av)}
 footer{display:flex;gap:14px;align-items:center;flex-wrap:wrap;color:var(--mut);font-size:12px}
 .pulso{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;animation:p 2s infinite}
 @keyframes p{50%{opacity:.25}}@media (prefers-reduced-motion:reduce){.pulso{animation:none}}
+/* Movimiento con sentido (solo cuando algo CAMBIA entre dos lecturas; la primera carga no destella): la celda cuyo estado
+   cambió se tiñe del color del nuevo estado y se apaga, las filas nuevas de actividad se resaltan, las barras crecen
+   en vez de saltar y el aro de la cabecera avisa de un cambio de nivel. Sin decoración: nada se mueve si no hay novedad. */
+@keyframes apagar{from{background:var(--flash)}to{background:transparent}}
+@keyframes aro{from{outline:3px solid currentColor;outline-offset:0}to{outline:3px solid transparent;outline-offset:8px}}
+.cambio-ok{--flash:var(--okb)}.cambio-mal{--flash:var(--crb)}.cambio-neutro{--flash:var(--peb)}
+.cambio-ok,.cambio-mal,.cambio-neutro{animation:apagar 2.6s ease-out}
+ul.act li.nuevo{--flash:var(--rowh);animation:apagar 2.6s ease-out}
+.estado.nivelcambio{animation:aro 1.4s ease-out}
+.bar i{transition:flex .6s ease}
+@media (prefers-reduced-motion:reduce){.cambio-ok,.cambio-mal,.cambio-neutro,ul.act li.nuevo,.estado.nivelcambio{animation:none}.bar i{transition:none}}
 /* Novedades (vacaciones, desactivar, retiro): etiqueta bajo el nombre y diálogo Carbon (modal recto, sin sombra) */
 .nov{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px;font-size:12px}
 .nov .b{background:var(--avb);color:var(--av)}.nov .b.rem{background:var(--peb);color:var(--pe)}
@@ -688,15 +699,32 @@ const ico = n => { const s = document.createElementNS(NS, "svg"); s.setAttribute
 const E = {pendiente:{t:"Pendiente",i:"clock"}, marcada:{t:"Marcada",i:"check"}, confirmada:{t:"Confirmada",i:"check2"}, no_confirmada:{t:"NO confirmada",i:"warn"}, vencida:{t:"VENCIDA",i:"bad"}};
 const NIV = {ok:{t:"Todo en orden",i:"ok",c:"#1a7f45"}, aviso:{t:"Atención",i:"warn",c:"#d98b00"}, critico:{t:"CRÍTICO",i:"bad",c:"#d92d20"}};
 let sonido = false, ultimoNivel = "ok", ctx = null;
+// Memoria de la lectura anterior, para animar solo lo que cambió. En la primera carga nada destella.
+const PREV = {est:{}, act:new Set(), num:{}, flex:{}}; let primera = true;
+const REDUCIR = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const ESTADO_COLOR = {confirmada:"ok", marcada:"ok", vencida:"mal", no_confirmada:"mal"};
+// Cuenta desde el valor anterior hasta el nuevo (600 ms, frenando al final). Sin movimiento si no cambió o si se pidió reducirlo.
+function contar(nodo, clave, destino){
+  const desde = PREV.num[clave] === undefined ? 0 : PREV.num[clave]; PREV.num[clave] = destino;
+  nodo.textContent = String(destino);
+  if (REDUCIR || desde === destino) return;
+  const t0 = performance.now();
+  const paso = ahora => { const k = Math.min(1, (ahora - t0) / 600), e = 1 - Math.pow(1 - k, 3);
+    nodo.textContent = String(Math.round(desde + (destino - desde) * e));
+    if (k < 1 && nodo.isConnected) requestAnimationFrame(paso); else nodo.textContent = String(destino); };
+  requestAnimationFrame(paso);
+}
 const el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x !== undefined) n.textContent = x; return n; };
 const con = (n, ...h) => { n.append(...h); return n; };
 function pitar(){ try{ ctx = ctx || new (window.AudioContext||window.webkitAudioContext)(); const o=ctx.createOscillator(), g=ctx.createGain(); o.connect(g); g.connect(ctx.destination); o.frequency.value=880; g.gain.value=.15; o.start(); o.stop(ctx.currentTime+.4);}catch(e){} }
 document.getElementById("snd").onclick = () => { sonido = !sonido; const b = document.getElementById("snd"); b.replaceChildren(ico(sonido ? "bell" : "bell-off"), el("span","", sonido ? "Sonido encendido" : "Sonido apagado")); if (sonido) pitar(); };
 function insignia(estado){ const e = E[estado] || {t:estado, i:null}; return con(el("span","b "+estado), ...(e.i ? [ico(e.i)] : []), e.t); }
 function favicon(c){ document.getElementById("fav").href = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='" + c + "'/></svg>"); }
-function celda(a){
+function celda(a, clave){
   const td = el("td");
   if (!a) { td.append(el("span","na","—")); return td; }
+  const antes = PREV.est[clave]; PREV.est[clave] = a.estado;
+  if (!primera && antes !== undefined && antes !== a.estado) td.className = "cambio-" + (ESTADO_COLOR[a.estado] || "neutro");
   td.append(insignia(a.estado));
   if (a.duplicada) td.append(" ", el("span","dup","×"+a.exitos+" duplicada"));
   const l = el("div","small"); let t = "programada " + (a.programada || "?");
@@ -707,7 +735,7 @@ function celda(a){
 function pintar(d){
   const cab = document.getElementById("cab"), tit = document.getElementById("titulo");
   if (d.error){ tit.textContent = "Error: " + d.error; return; }
-  const nv = NIV[d.nivel] || NIV.ok; cab.className = "estado " + d.nivel;
+  const nv = NIV[d.nivel] || NIV.ok; cab.className = "estado " + d.nivel + (!primera && d.nivel !== ultimoNivel ? " nivelcambio" : "");
   document.getElementById("cab-ic").replaceChildren(ico(nv.i)); tit.textContent = nv.t;
   document.getElementById("sub").textContent = new Date(d.ahora).toLocaleString("es-CO", {dateStyle:"full", timeStyle:"short"});
   const ms = document.getElementById("msgs"); ms.replaceChildren();
@@ -728,8 +756,11 @@ function pintar(d){
   ["entrada","salida"].forEach(k => {
     const bloque = el("div"), cuentas = Object.entries(d.resumen[k]).filter(([,n]) => n > 0);
     bloque.append(con(el("h3"), (k === "entrada" ? "Entradas" : "Salidas") + " ", el("small","","(" + d.resumen.empleados + " empleados)")));
-    const barra = el("div","bar"); cuentas.forEach(([e,n]) => { const s = el("i", e); s.style.flex = n; s.title = (E[e]||{t:e}).t + ": " + n; barra.append(s); });
-    const chips = el("div","chips"); cuentas.forEach(([e,n]) => chips.append(con(insignia(e), " " + n)));
+    // La barra nace con el ancho anterior y pasa al nuevo en el siguiente cuadro: la transición CSS hace el resto.
+    const barra = el("div","bar"); cuentas.forEach(([e,n]) => { const s = el("i", e), ant = PREV.flex[k+e] === undefined ? 0 : PREV.flex[k+e]; PREV.flex[k+e] = n;
+      s.style.flex = REDUCIR ? n : ant; s.title = (E[e]||{t:e}).t + ": " + n; barra.append(s);
+      if (!REDUCIR) requestAnimationFrame(() => requestAnimationFrame(() => { s.style.flex = n; })); });
+    const chips = el("div","chips"); cuentas.forEach(([e,n]) => { const num = el("span"); contar(num, k+":"+e, n); chips.append(con(insignia(e), " ", num)); });
     bloque.append(barra, chips); r.append(bloque);
   });
   document.getElementById("alertas").textContent = "Alertas hoy: " + d.alertas.total + (d.alertas.total ? " · " + Object.entries(d.alertas.por_usuario).map(([n,c]) => n + " " + c).join(", ") : "");
@@ -748,7 +779,8 @@ function pintar(d){
       t1.append(fila);
     });
     if (puedeEditar && f.dia !== "desactivado") { const b = el("button","mini","+ Novedad"); b.type = "button"; b.onclick = () => abrirNov(f); t1.append(con(el("div","nov"), b)); }
-    tr.append(t1, celda(f.entrada), celda(f.salida));
+    const clave = f.id || f.nombre;
+    tr.append(t1, celda(f.entrada, clave + ":entrada"), celda(f.salida, clave + ":salida"));
     const tl = el("td");
     if (f.login) { tl.append(con(el("span", f.login.ok ? "okc" : "error"), ico(f.login.ok ? "check" : "x"), " " + f.login.hora + (f.login.ok ? "" : " " + (f.login.motivo || ""))));
       if (f.fallos_login) tl.append(el("div","small", f.fallos_login + " fallo(s) hoy")); } else tl.append(el("span","na","sin eventos"));
@@ -756,8 +788,13 @@ function pintar(d){
   });
 
   const a = document.getElementById("act"); a.replaceChildren();
-  d.actividad.forEach(x => { const li = el("li", x.nivel); li.append(el("span","h",x.hora), el("span","n",x.nombre), el("span","",x.texto)); a.append(li); });
+  const vistas = new Set();
+  d.actividad.forEach(x => { const k = x.hora + "|" + x.nombre + "|" + x.texto; vistas.add(k);
+    const li = el("li", [x.nivel, !primera && !PREV.act.has(k) ? "nuevo" : ""].filter(Boolean).join(" "));
+    li.append(el("span","h",x.hora), el("span","n",x.nombre), el("span","",x.texto)); a.append(li); });
+  PREV.act = vistas;
   document.getElementById("ult").textContent = "última lectura " + new Date().toLocaleTimeString("es-CO");
+  primera = false;
 }
 async function ciclo(){
   try { const r = await fetch(URL_API, {cache:"no-store"}); if (r.status === 401) { document.getElementById("titulo").textContent = "Falta el token en la URL (?t=…)"; return; } pintar(await r.json()); }
