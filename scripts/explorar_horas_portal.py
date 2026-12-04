@@ -18,6 +18,7 @@ contraseñas cifradas con DPAPI solo se leen allí).
 import argparse
 import asyncio
 import json
+import re
 import sys
 import time
 from datetime import datetime
@@ -67,6 +68,54 @@ JS_MAPA = r"""() => {
 
 INFORME_SEMANAL = "https://gvplanning.geovictoria.com/ModuleReport/WeeklyAttendance"   # marco que el portal abre a veces (visto en los logs)
 
+# Tablas de la página (p. ej. Reportes > Mi Jornada: Turno | Entrada | Salida Descanso | Ingreso Descanso | Salida | HNT | HT).
+JS_TABLAS = r"""() => {
+  const limpio = s => (s || "").replace(/\s+/g, " ").trim();
+  return [...document.querySelectorAll("table")].slice(0, 10).map(t => {
+    const filas = [...t.querySelectorAll("tr")].slice(0, 40).map(tr => [...tr.querySelectorAll("th,td")].map(c => limpio(c.innerText).slice(0, 60)));
+    return {encabezados: filas.length ? filas[0] : [], filas: filas.slice(1), visible: !!(t.offsetWidth || t.offsetHeight)};
+  }).filter(t => t.filas.length || t.encabezados.length);
+}"""
+
+# Solo se navega por el menú: jamás se pulsa nada que marque, guarde, envíe o borre.
+PROHIBIDO = re.compile(r"marcar|iniciar|finalizar|registrar|guardar|enviar|aprobar|rechazar|eliminar|borrar|cancelar|solicitar|confirmar", re.I)
+
+
+def validar_ruta(ruta):
+    """Lanza ValueError si algún elemento del recorrido pide pulsar algo que no es de simple navegación."""
+    for texto in ruta:
+        if not str(texto).strip():
+            raise ValueError("Un elemento del recorrido está vacío.")
+        if PROHIBIDO.search(str(texto)):
+            raise ValueError(f"'{texto}' parece una acción (marcar, guardar, enviar…), no navegación: este script solo lee.")
+    return list(ruta)
+
+
+async def _clic_por_texto(page, texto: str) -> bool:
+    """Pulsa el primer elemento visible con exactamente ese texto, en la página o en cualquier iframe."""
+    for marco in page.frames:
+        try:
+            candidatos = marco.get_by_text(texto, exact=True)
+            for i in range(await candidatos.count()):
+                if await candidatos.nth(i).is_visible():
+                    await candidatos.nth(i).click(timeout=5000)
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+async def _navegar(page, ruta) -> list:
+    """Recorre el menú pulsando cada texto en orden. Devuelve [{"texto", "ok"}]; se detiene en el primero que no encuentra."""
+    clics = []
+    for texto in validar_ruta(ruta):
+        ok = await _clic_por_texto(page, texto)
+        clics.append({"texto": texto, "ok": ok})
+        if not ok:
+            break
+        await page.wait_for_timeout(1500)
+    return clics
+
 
 async def _esperar_marcos_estables(page, maximo: float = 15.0, calma: float = 4.0) -> None:
     """Espera a que la lista de marcos (iframes) deje de cambiar `calma` s: algunos módulos del portal cargan tarde."""
@@ -82,13 +131,15 @@ async def _esperar_marcos_estables(page, maximo: float = 15.0, calma: float = 4.
 
 async def _leer_marcos(page) -> dict:
     """{"marcos": [url], "horas": [...], "mapa": [...]} de la página y de cada iframe. Solo lee."""
-    salida = {"marcos": [], "horas": [], "mapa": []}
+    salida = {"marcos": [], "horas": [], "mapa": [], "tablas": []}
     for marco in page.frames:
         salida["marcos"].append(marco.url)
         try:
             for h in await marco.evaluate(JS_HORAS):
                 salida["horas"].append({"marco": marco.url, **h})
             salida["mapa"].append({"marco": marco.url, **await marco.evaluate(JS_MAPA)})
+            for t in await marco.evaluate(JS_TABLAS):
+                salida["tablas"].append({"marco": marco.url, **t})
         except Exception as e:
             salida["horas"].append({"marco": marco.url, "error": str(e).splitlines()[0][:120]})
     return salida
@@ -107,10 +158,11 @@ def tachar(valor, secretos):
     return valor
 
 
-async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: str = "") -> dict:
+async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: str = "", ruta=()) -> dict:
+    ruta = validar_ruta(ruta)                                    # antes de abrir nada: un recorrido peligroso se rechaza ya
     resultado = {"empleado": emp.get("id"), "fecha": datetime.now().isoformat(timespec="seconds"), "salio_del_login": False,
-                 "url_tras_login": "", "iframe_del_portal": None, "marcos": [], "horas": [], "mapa": [], "informe": None,
-                 "captura": "", "error": ""}
+                 "url_tras_login": "", "iframe_del_portal": None, "marcos": [], "horas": [], "mapa": [], "tablas": [],
+                 "navegacion": None, "informe": None, "captura": "", "error": ""}
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=headless, args=["--disable-blink-features=AutomationControlled",
                                                                     "--disable-dev-shm-usage", "--no-sandbox"])
@@ -133,6 +185,18 @@ async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: 
                 resultado["iframe_del_portal"] = (await wait_for_iframe(page, max_retries=2)) is not None
                 await _esperar_marcos_estables(page)                    # algunos módulos (informes) cargan tarde
                 resultado.update(await _leer_marcos(page))
+                if ruta:                                                 # navegar el menú (p. ej. Reportes > Mi Jornada) y leer lo que muestre
+                    clics = await _navegar(page, ruta)
+                    await _esperar_marcos_estables(page, maximo=12.0, calma=3.0)
+                    leido = await _leer_marcos(page)
+                    if clics and all(c["ok"] for c in clics) and not any("entrada" in " ".join(t["encabezados"]).lower() for t in leido["tablas"]):
+                        if await _clic_por_texto(page, "Generar reporte"):    # el reporte puede pedir generarse (solo lectura)
+                            clics.append({"texto": "Generar reporte", "ok": True})
+                            await _esperar_marcos_estables(page, maximo=12.0, calma=3.0)
+                            leido = await _leer_marcos(page)
+                    resultado["navegacion"] = {"ruta": list(ruta), "clics": clics, "url": page.url, **leido}
+                    if captura:
+                        await page.screenshot(path=str(LOGS / f"exploracion_horas_{emp.get('id')}_menu_{datetime.now():%Y%m%d_%H%M%S}.png"), full_page=True)
                 if informe:                                              # otra pestaña de la MISMA sesión: solo se abre y se lee
                     pagina2 = await context.new_page()
                     try:
@@ -161,7 +225,14 @@ def main() -> int:
     ap.add_argument("--url", default=Config.LOGIN_URL, help="URL de login (para pruebas)")
     ap.add_argument("--informe", nargs="?", const=INFORME_SEMANAL, default="", metavar="URL",
                     help="además abre esa pantalla (sin valor: el informe semanal de asistencia que el portal a veces carga) y la lee")
+    ap.add_argument("--ir", nargs="+", metavar="TEXTO", default=[],
+                    help='recorrido del menú, un texto por paso: --ir Reportes "Mi Jornada" (solo navegación; rechaza todo lo que parezca una acción)')
     args = ap.parse_args()
+    try:
+        validar_ruta(args.ir)
+    except ValueError as e:
+        print(f"❌ {e}")
+        return 2
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -177,7 +248,7 @@ def main() -> int:
         print(f"❌ {e}")
         return 2
     print(f"Explorando el portal con {emp.get('id')} (no se marca nada)…")
-    r = asyncio.run(explorar(emp, args.headless, args.url, args.captura, args.informe))
+    r = asyncio.run(explorar(emp, args.headless, args.url, args.captura, args.informe, args.ir))
     r = tachar(r, [emp.get("usuario"), emp.get("password")])
     LOGS.mkdir(parents=True, exist_ok=True)
     salida = LOGS / f"exploracion_horas_{emp.get('id')}_{datetime.now():%Y%m%d_%H%M%S}.json"
@@ -187,6 +258,13 @@ def main() -> int:
         print(f"⚠️  {r['error']}")
     for h in [h for h in r["horas"] if "texto" in h][:12]:
         print(f"  {'●' if h.get('visible') else '○'} {h['texto'][:40]:40s} {h['ruta'][-70:]}")
+    if r.get("navegacion"):
+        nv = r["navegacion"]
+        print("Recorrido " + " > ".join(f"{c['texto']}{'' if c['ok'] else ' (NO encontrado)'}" for c in nv["clics"]) + f": {len(nv['tablas'])} tabla(s)")
+        for t in nv["tablas"][:3]:
+            print("   encabezados:", " | ".join(t["encabezados"])[:110])
+            for f in t["filas"][:3]:
+                print("   fila:       ", " | ".join(f)[:110])
     if r.get("informe"):
         inf = r["informe"]
         print(f"Informe {inf.get('url', '')[:70]}: " + (inf["error"] if "error" in inf else
