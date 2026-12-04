@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src import bitacora, control_programador, credenciales, historial, nombres, novedades
+from src import bitacora, control_programador, credenciales, historial, nombres, novedades, vigilante
 from src import empleados as empleados_mod
 from src.control_concurrencia import desactivar_seleccion_consola
 from src import diagnostico_login as dl
@@ -152,8 +152,9 @@ def leer_estado(ruta_empleados: Optional[Path] = None, ahora: Optional[datetime]
     # Las novedades del monitor cuentan como ausencias: así "Ausentes hoy", VENCIDA y "Marcar pendientes"
     # las respetan igual que las escritas a mano en employees.json.
     con_novedades = [novedades.combinar(e, lista_nov) for e in empleados]
+    registros = _leer_registros(empleados)
     estado = estado_monitor.calcular_estado(
-        ahora, con_novedades, _leer_registros(empleados),
+        ahora, con_novedades, registros,
         bitacora.leer_eventos(ahora.strftime("%Y%m%d")), bitacora.leer_latido(),
         alertas_hoy=_leer_alertas_hoy(hoy.isoformat()), instancias=contar_instancias(),
         festivo=es_festivo(hoy),
@@ -170,6 +171,19 @@ def leer_estado(ruta_empleados: Optional[Path] = None, ahora: Optional[datetime]
     for emp_mal, motivo in empleados_mod.reemplazos_invalidos(crudos):
         estado["mensajes"].append({"nivel": "aviso", "texto": f"{emp_mal.get('nombre')}: reemplazo mal configurado "
                                                                f"en employees.json ({motivo}); no se le marca"})
+        if estado.get("nivel") == "ok":
+            estado["nivel"] = "aviso"
+    # Marcajes de HOY que se apartan de lo habitual de su empleado (p. ej. un arranque tardío que marcó una hora después)
+    raras = historial.marcas_raras_de(historial.construir(registros, empleados, 14, hoy), hoy.isoformat())
+    if raras:
+        def _dur(s):
+            s = abs(s)
+            return f"{s} s" if s < 120 else f"{round(s / 60)} min"
+        textos = ([f"{r['nombre']}: {r['accion']} a las {r['hora']}, {_dur(r['desvio_s'])} {'después' if r['desvio_s'] > 0 else 'antes'} de lo habitual ({r['mediana']})"
+                   for r in raras] if len(raras) <= 3 else
+                  [f"{len(raras)} marcajes de hoy se apartan más de {historial.UMBRAL_S} s de lo habitual de cada empleado (ver Historial de marcajes)"])
+        for t in textos:
+            estado["mensajes"].append({"nivel": "aviso", "texto": t})
         if estado.get("nivel") == "ok":
             estado["nivel"] = "aviso"
     if error_nov:
@@ -315,6 +329,7 @@ class Monitor(ThreadingHTTPServer):
         self._cache: Dict = {"t": 0.0, "dato": {}, "cuerpo": b""}
         self._candado = threading.Lock()
         self.accion_en_curso = threading.Lock()  # una sola acción de control a la vez
+        self.vigilante = None                    # hilo opcional que reinicia el programador si muere solo (src/vigilante.py)
 
     def estado(self):
         """(dict, json) del estado. Una lectura cada 2 s como máximo, aunque haya varias pestañas abiertas."""
@@ -567,6 +582,7 @@ class Manejador(BaseHTTPRequestHandler):
         elif url.path == "/api/control":
             estado, _ = self.server.estado()
             cuerpo = {"permitido": self._es_local(), "bloqueo": estado_monitor.bloqueo_por_marcaje(estado, datetime.now()),
+                      "vigilante": self.server.vigilante is not None,
                       "pendientes": [{"nombre": p["nombre"], "accion": p["accion"]}
                                      for p in estado_monitor.pendientes_de_marcar(estado)]}
             self._responder(200, json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
@@ -785,6 +801,7 @@ ul.act .n{min-width:110px}.card{padding:16px}.wrap{margin:0 -16px}.res>div{flex-
    <button id="b-detener" class="pel"><svg class="ic"><use href="#i-stop"/></svg>Detener</button>
    <button id="b-iniciar"><svg class="ic"><use href="#i-play"/></svg>Iniciar</button>
    <button id="b-marcar" class="pri" hidden><svg class="ic"><use href="#i-hand"/></svg><span id="t-marcar">Marcar pendientes</span></button>
+   <span class="small" id="vig" title="Si el programador se detiene solo (sin Detener ni detener_programador.bat), se reinicia a los 3 min; máximo 2 veces por hora."></span>
    <span class="small" id="ctlmsg" role="status"></span></div></section>
  <section class="card"><h2><svg class="ic"><use href="#i-list"/></svg>Resumen del día</h2><div class="res" id="resumen"></div><div class="small" id="alertas" style="margin-top:10px"></div></section>
  <section class="card"><h2><svg class="ic"><use href="#i-users"/></svg>Empleados<span class="orden"><span class="b no_confirmada" id="orden-prob" hidden></span><label>Orden<select id="orden" aria-label="Orden de la tabla"><option value="prioridad">Prioridad (problemas primero)</option><option value="id">ID</option><option value="nombre">Nombre</option><option value="hora">Hora de entrada</option></select></label></span></h2><div class="wrap"><table><thead><tr><th>Empleado</th><th>Entrada</th><th>Salida</th><th>Último login</th></tr></thead><tbody id="filas"></tbody></table></div></section>
@@ -1191,6 +1208,7 @@ async function cicloControl(){
     if (puedeEditar !== !!d.permitido) { puedeEditar = !!d.permitido; ciclo(); }
     document.getElementById("ctl").hidden = !d.permitido;
     pendientes = d.pendientes || [];
+    document.getElementById("vig").textContent = d.vigilante ? "Vigilante activo: reinicia el programador si se detiene solo" : "";
     const bm = document.getElementById("b-marcar"); bm.hidden = !pendientes.length;
     document.getElementById("t-marcar").textContent = "Marcar pendientes (" + pendientes.length + ")";
     ["reiniciar","detener"].forEach(n => document.getElementById("b-"+n).title = d.bloqueo ? "Ahora no conviene: " + d.bloqueo : "");
@@ -1262,6 +1280,13 @@ def main() -> int:
     if args.host not in _LOCALES:
         print("⚠️  Modo red: el monitor habla HTTP SIN cifrar. El token, los nombres y los horarios viajan en claro por la red.\n"
               "   Úsalo solo en una red de confianza, o mejor deja el monitor en local y entra por un túnel (SSH o VPN).")
+    if vigilante.activo(RAIZ):
+        servidor.vigilante = vigilante.Vigilante(RAIZ, bitacora.LOG_DIR, bitacora.leer_latido,
+                                                 lambda: len(control_programador.procesos_programador()),
+                                                 control_programador.iniciar, bitacora.registrar)
+        servidor.vigilante.start()
+        print(f"🛡  Vigilante activo: si el programador se detiene solo, se reinicia a los {vigilante.GRACIA_S // 60} min "
+              f"(máx. {vigilante.MAX_POR_HORA} por hora). 'Detener' y detener_programador.bat se respetan.")
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '') else args.host}:{args.puerto}/" + (f"?t={args.token}" if args.token else "")
     contar_instancias()  # la primera lectura de procesos tarda varios segundos en Windows; así la página abre al instante
     print(f"✅ Monitor en {url}   (Ctrl+C para cerrar)")

@@ -324,7 +324,7 @@ def test_control_informa_si_se_permite_el_bloqueo_y_los_pendientes(monitor_mod, 
     try:
         estado, cuerpo = _get(srv, "/api/control")
         assert estado == 200 and json.loads(cuerpo) == {
-            "permitido": True, "bloqueo": "Ana: algo", "pendientes": [{"nombre": "Ana", "accion": "salida"}]}
+            "permitido": True, "bloqueo": "Ana: algo", "vigilante": False, "pendientes": [{"nombre": "Ana", "accion": "salida"}]}
     finally:
         srv.shutdown()
 
@@ -455,6 +455,51 @@ def test_historial_por_la_api_exige_token_y_no_lleva_credenciales(monitor_mod, e
         assert SECRETO not in cuerpo and "ana@correo.test" not in cuerpo
         assert json.loads(_get(srv, "/api/historial?dias=basura", cab)[1])["dias_pedidos"] == 14
         assert json.loads(_get(srv, "/api/historial?dias=999", cab)[1])["dias_pedidos"] == 30
+    finally:
+        srv.shutdown()
+
+
+def _registro_con_dia_raro(ruta_logs, emp_id, hoy, hora_hoy):
+    """5 días previos a las 08:01:12 y hoy a `hora_hoy`."""
+    from datetime import timedelta
+    reg = {}
+    for k in range(1, 6):
+        d = (hoy - timedelta(days=k)).isoformat()
+        reg[d] = {"ENTRADA SEMANA (L-V)": {"ejecutado": True, "hora": f"{d}T08:01:12.5", "origen": "programador"}}
+    reg[hoy.isoformat()] = {"ENTRADA SEMANA (L-V)": {"ejecutado": True, "hora": f"{hoy.isoformat()}T{hora_hoy}", "origen": "programador"}}
+    (ruta_logs / f"registro_{emp_id}.json").write_text(json.dumps(reg), encoding="utf-8")
+
+
+def test_el_monitor_avisa_de_un_marcaje_de_hoy_fuera_de_lo_habitual(monitor_mod, empleados_json, tmp_path):
+    hoy = datetime.now().date()
+    _registro_con_dia_raro(tmp_path, "e1", hoy, "09:30:00.5")
+    estado = monitor_mod.leer_estado(empleados_json)
+    textos = [m["texto"] for m in estado["mensajes"] if "habitual" in m["texto"]]
+    assert textos == ["Ana: entrada a las 09:30:00, 89 min después de lo habitual (08:01:12)"]
+    assert estado["nivel"] in ("aviso", "critico")
+
+
+def test_con_marcajes_normales_hoy_no_hay_aviso_de_desvio(monitor_mod, empleados_json, tmp_path):
+    _registro_con_dia_raro(tmp_path, "e1", datetime.now().date(), "08:01:14.5")
+    assert not [m for m in monitor_mod.leer_estado(empleados_json)["mensajes"] if "habitual" in m["texto"]]
+
+
+def test_muchos_marcajes_raros_a_la_vez_se_resumen_en_un_solo_aviso(monitor_mod, empleados_json, tmp_path):
+    hoy = datetime.now().date()
+    empleados_json.write_text(json.dumps({"employees": [
+        {"id": f"e{i}", "nombre": f"Emp{i}", "usuario": f"u{i}@x.test", "password": "x", "activo": True} for i in range(1, 6)]}), encoding="utf-8")
+    for i in range(1, 6):
+        _registro_con_dia_raro(tmp_path, f"e{i}", hoy, "08:46:12.5")             # arranque tardío: todos marcan a la vez
+    textos = [m["texto"] for m in monitor_mod.leer_estado(empleados_json)["mensajes"] if "habitual" in m["texto"]]
+    assert len(textos) == 1 and textos[0].startswith("5 marcajes de hoy se apartan más de 60 s")
+
+
+def test_control_informa_si_el_vigilante_esta_activo(monitor_mod, empleados_json):
+    srv = _servidor(monitor_mod, empleados_json)
+    try:
+        assert json.loads(_get(srv, "/api/control")[1])["vigilante"] is False
+        srv.vigilante = object()
+        assert json.loads(_get(srv, "/api/control")[1])["vigilante"] is True
     finally:
         srv.shutdown()
 

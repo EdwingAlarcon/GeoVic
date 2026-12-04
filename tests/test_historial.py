@@ -91,6 +91,15 @@ def test_registros_corruptos_no_rompen_nada():
     assert historial.construir(reg, EMPS, 14, HOY) == {"dias": [], "dias_pedidos": 14, "umbral_s": historial.UMBRAL_S, "empleados": []}
 
 
+def test_marcas_raras_de_un_dia_para_avisar_en_el_monitor():
+    reg = {"emp1": {f"2026-12-0{d}": dia(f"2026-12-0{d}", entrada="08:01:12", salida="17:00:05") for d in (1, 2, 3)}}
+    reg["emp1"]["2026-11-30"] = dia("2026-11-30", entrada="08:01:13", salida="17:00:04")
+    reg["emp1"]["2026-12-04"] = dia("2026-12-04", entrada="08:46:12", salida="17:00:06")       # entrada tardía, salida normal
+    raras = historial.marcas_raras_de(historial.construir(reg, EMPS, 14, HOY), "2026-12-04")
+    assert raras == [{"id": "emp1", "nombre": "Ana", "accion": "entrada", "hora": "08:46:12", "desvio_s": 2700, "mediana": "08:01:12"}]
+    assert historial.marcas_raras_de(historial.construir(reg, EMPS, 14, HOY), "2026-12-03") == []
+
+
 def test_la_salida_no_lleva_credenciales_ni_campos_ajenos():
     reg = {"emp1": {"2026-12-04": {"ENTRADA SEMANA (L-V)": {"ejecutado": True, "hora": "2026-12-04T08:00:00", "origen": "programador",
                                                               "password": "SECRETO", "usuario": "ana@x.test"}}}}

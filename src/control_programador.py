@@ -38,9 +38,14 @@ def procesos_programador(incluir_ventanas: bool = False) -> List:
 
 def detener(espera_seg: float = 10.0) -> int:
     """Cierra el programador y su ventana de consola. Devuelve cuántos procesos terminó; lanza RuntimeError
-    si alguno sigue vivo. Cerrar también la consola evita que se acumulen ventanas vacías."""
-    import psutil
+    si alguno sigue vivo. Cerrar también la consola evita que se acumulen ventanas vacías.
 
+    Deja la bandera de "parada manual" ANTES de matar nada: el vigilante (opcional, ver src/vigilante.py) no debe
+    reiniciar un programador que alguien detuvo a propósito. Un arranque posterior la deja sin efecto."""
+    import psutil
+    from src import bitacora, vigilante
+
+    vigilante.marcar_parada_manual(bitacora.LOG_DIR)
     procesos = procesos_programador(incluir_ventanas=True)
     for p in procesos:
         try:

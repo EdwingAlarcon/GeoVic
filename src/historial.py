@@ -59,6 +59,21 @@ def _marcas_del_dia(registro_dia) -> Dict[str, Dict]:
     return salida
 
 
+def marcas_raras_de(datos: Dict, dia: str) -> List[Dict]:
+    """Marcajes de `dia` ("YYYY-MM-DD") que se apartan más de UMBRAL_S de la mediana de su empleado, para avisar en el monitor.
+
+    Cada uno: {"id", "nombre", "accion", "hora", "desvio_s", "mediana"}. Sirve para notar, por ejemplo, un arranque tardío
+    del programador que marcó de golpe una hora después de lo habitual."""
+    raras = []
+    for fila in datos.get("empleados", []):
+        for accion, por_dia in fila.get("marcas", {}).items():
+            m = por_dia.get(dia)
+            if m and m.get("raro"):
+                raras.append({"id": fila["id"], "nombre": fila["nombre"], "accion": accion, "hora": m["hora"],
+                              "desvio_s": m["desvio_s"], "mediana": fila["resumen"][accion]["mediana"]})
+    return raras
+
+
 def construir(registros: Dict[str, Dict], empleados: List[Dict], dias: int, hoy: date) -> Dict:
     """Historial de los últimos `dias` días (máximo DIAS_MAX) de quien tenga alguna marca en ese rango."""
     try:
