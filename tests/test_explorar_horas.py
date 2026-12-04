@@ -277,3 +277,29 @@ def test_el_submenu_de_la_barra_lateral_sale_al_pasar_el_raton_por_el_icono(mod)
 
     clics, res, pulsado = asyncio.run(correr())
     assert clics == [{"texto": "Mi Jornada", "ok": True}] and res == "ABIERTA" and pulsado == 0
+
+
+def test_elegir_rango_abre_el_selector_de_fecha_y_pulsa_la_opcion(mod):
+    import asyncio
+    html = """<html><body><div id="sel" onclick="document.getElementById('op').style.display='block'">04/12/2026 - 04/12/2026</div>
+      <ul id="op" style="display:none"><li id="h">Hoy</li><li id="u30">Últimos 30 dias</li></ul><div id="res"></div><button onclick="window.__p=1">Marcar Entrada</button>
+      <script>document.getElementById('u30').onclick=()=>{document.getElementById('res').textContent='30D'};</script></body></html>"""
+
+    async def correr():
+        from playwright.async_api import async_playwright
+        async with async_playwright() as p:
+            try:
+                nav = await p.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"no hay navegador: {e}")
+            pag = await nav.new_page()
+            await pag.set_content(html)
+            ok = await mod._elegir_rango(pag, "Últimos 30 dias")
+            res, p_ = await pag.inner_text("#res"), await pag.evaluate("window.__p || 0")
+            await nav.close()
+            return ok, res, p_
+
+    ok, res, pulsado = asyncio.run(correr())
+    assert ok and res == "30D" and pulsado == 0
+    with pytest.raises(ValueError):
+        asyncio.run(mod._elegir_rango(None, "Marcar Entrada"))

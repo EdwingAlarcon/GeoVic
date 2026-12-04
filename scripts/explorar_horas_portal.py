@@ -244,6 +244,28 @@ async def _clic_por_texto(page, texto: str) -> bool:
     return False
 
 
+RANGOS_VALIDOS = ("Hoy", "Ayer", "Últimos 7 dias", "Últimos 30 dias", "Este mes", "Mes anterior")
+_PATRON_RANGO = re.compile(r"^\d{2}/\d{2}/\d{4}\s*-\s*\d{2}/\d{2}/\d{4}$")
+
+
+async def _elegir_rango(page, rango: str) -> bool:
+    """En Mi Jornada: abre el selector de fecha (el que muestra «dd/mm/aaaa - dd/mm/aaaa») y elige uno de los rangos predefinidos.
+    Solo cambia el filtro del reporte; no marca ni guarda nada."""
+    if rango not in RANGOS_VALIDOS:
+        raise ValueError(f"Rango desconocido: {rango!r}. Usa uno de: {', '.join(RANGOS_VALIDOS)}")
+    for marco in page.frames:
+        try:
+            for el in await marco.locator("div, button, span, a, input").all():
+                texto = ((await el.inner_text()) if await el.evaluate("e => e.tagName !== 'INPUT'") else (await el.input_value())).strip()
+                if _PATRON_RANGO.match(texto) and await el.is_visible():
+                    await el.click(timeout=3000)
+                    await page.wait_for_timeout(600)
+                    return await _clic_por_texto(page, rango)
+        except Exception:
+            continue
+    return False
+
+
 async def _navegar(page, ruta) -> list:
     """Recorre el menú pulsando cada texto en orden. Devuelve [{"texto", "ok"}]; se detiene en el primero que no encuentra."""
     clics = []
@@ -298,8 +320,10 @@ def tachar(valor, secretos):
     return valor
 
 
-async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: str = "", ruta=(), estructura: bool = False) -> dict:
+async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: str = "", ruta=(), estructura: bool = False, rango: str = "") -> dict:
     ruta = validar_ruta(ruta)                                    # antes de abrir nada: un recorrido peligroso se rechaza ya
+    if rango and rango not in RANGOS_VALIDOS:
+        raise ValueError(f"Rango desconocido: {rango!r}. Usa uno de: {', '.join(RANGOS_VALIDOS)}")
     resultado = {"estructura": None,"empleado": emp.get("id"), "fecha": datetime.now().isoformat(timespec="seconds"), "salio_del_login": False,
                  "url_tras_login": "", "iframe_del_portal": None, "marcos": [], "horas": [], "mapa": [], "tablas": [],
                  "navegacion": None, "informe": None, "captura": "", "error": ""}
@@ -336,6 +360,14 @@ async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: 
                             clics.append({"texto": "Generar reporte", "ok": True})
                             await _esperar_marcos_estables(page, maximo=12.0, calma=3.0)
                             leido = await _leer_marcos(page)
+                    if rango and clics and all(c["ok"] for c in clics):          # histórico: elegir el rango y regenerar el reporte (solo lectura)
+                        ok = await _elegir_rango(page, rango)
+                        clics.append({"texto": f"rango: {rango}", "ok": ok})
+                        if ok:
+                            if await _clic_por_texto(page, "Generar reporte"):
+                                clics.append({"texto": "Generar reporte", "ok": True})
+                            await _esperar_marcos_estables(page, maximo=15.0, calma=3.0)
+                            leido = await _leer_marcos(page)
                     resultado["navegacion"] = {"ruta": list(ruta), "clics": clics, "url": page.url, **leido}
                     if captura:
                         await page.screenshot(path=str(LOGS / f"exploracion_horas_{emp.get('id')}_menu_{datetime.now():%Y%m%d_%H%M%S}.png"), full_page=True)
@@ -369,6 +401,8 @@ def main() -> int:
                     help="además abre esa pantalla (sin valor: el informe semanal de asistencia que el portal a veces carga) y la lee")
     ap.add_argument("--ir", nargs="+", metavar="TEXTO", default=[],
                     help='recorrido del menú, un texto por paso: --ir Reportes "Mi Jornada" (solo navegación; rechaza todo lo que parezca una acción)')
+    ap.add_argument("--rango", default="", choices=["", *RANGOS_VALIDOS],
+                    help='con --ir "Mi Jornada": elige el rango del reporte (p. ej. "Últimos 30 dias", sin tilde en dias) y lo lee')
     ap.add_argument("--estructura", action="store_true",
                     help="inventario de iconos y de la pastilla del cronómetro (solo pasa el ratón, no pulsa nada)")
     args = ap.parse_args()
@@ -392,7 +426,7 @@ def main() -> int:
         print(f"❌ {e}")
         return 2
     print(f"Explorando el portal con {emp.get('id')} (no se marca nada)…")
-    r = asyncio.run(explorar(emp, args.headless, args.url, args.captura, args.informe, args.ir, args.estructura))
+    r = asyncio.run(explorar(emp, args.headless, args.url, args.captura, args.informe, args.ir, args.estructura, args.rango))
     r = tachar(r, [emp.get("usuario"), emp.get("password")])
     LOGS.mkdir(parents=True, exist_ok=True)
     salida = LOGS / f"exploracion_horas_{emp.get('id')}_{datetime.now():%Y%m%d_%H%M%S}.json"
