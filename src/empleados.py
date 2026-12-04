@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
 
-from src import novedades
+from src import nombres, novedades
 
 EMPLOYEES_FILE = Path(__file__).parent.parent / "config" / "employees.json"
 
@@ -175,7 +175,7 @@ def reemplazos_invalidos(todos: List[Dict]) -> List[Tuple[Dict, str]]:
 def ausencias_por_reemplazo(todos: List[Dict]) -> Dict[str, List[Dict]]:
     """Ausencias que se deducen de los reemplazos: el reemplazo fuera de su periodo y el cubierto dentro."""
     ids = [e.get("id") for e in todos]
-    nombres = {e.get("id"): e.get("nombre") or e.get("id") for e in todos}
+    nombre_de = {e.get("id"): e.get("nombre") or e.get("id") for e in todos}
     extra: Dict[str, List[Dict]] = {}
     for e in todos:
         r = reemplazo_de(e, ids)
@@ -191,7 +191,7 @@ def ausencias_por_reemplazo(todos: List[Dict]) -> Dict[str, List[Dict]]:
         propias.append({"desde": (r["hasta"] + timedelta(days=1)).isoformat(),
                         "motivo": f"reemplazo: terminó el {r['hasta'].isoformat()}"})
         extra.setdefault(r["cubre_a"], []).append(
-            {"desde": r["desde"].isoformat(), "hasta": r["hasta"].isoformat(), "motivo": f"cubierto por {nombres[e.get('id')]}"})
+            {"desde": r["desde"].isoformat(), "hasta": r["hasta"].isoformat(), "motivo": f"cubierto por {nombre_de[e.get('id')]}"})
     return extra
 
 
@@ -217,6 +217,11 @@ def resolver_reemplazos(todos: List[Dict]) -> List[Dict]:
 def ruta_novedades() -> Path:
     """config/novedades.json (lo escribe el monitor). Se calcula en cada uso, junto a EMPLOYEES_FILE."""
     return novedades.ruta_novedades(EMPLOYEES_FILE)
+
+
+def ruta_nombres() -> Path:
+    """config/nombres.json (lo escribe el monitor). Se calcula en cada uso, junto a EMPLOYEES_FILE."""
+    return nombres.ruta_nombres(EMPLOYEES_FILE)
 
 
 def ausencia_vigente(empleado: Dict, dia: date) -> Optional[str]:
@@ -262,6 +267,9 @@ def cargar_empleados() -> List[Dict]:
             data = json.load(f)
 
         todos = [e for e in data.get("employees", []) if isinstance(e, dict)]
+        # Nombres completos editados desde el monitor (config/nombres.json): solo etiquetas para logs y alertas.
+        # No leerlos (o un archivo ilegible) nunca impide marcar: se queda el nombre de employees.json.
+        todos = nombres.aplicar(todos, nombres.leer(ruta_nombres())[0])
         _ULTIMOS_TODOS[:] = todos
         # Reemplazos: horario de quien cubren (se resuelve con todos, aunque el cubierto esté inactivo)
         activos = [e for e in resolver_reemplazos(todos) if e.get("activo", True)]

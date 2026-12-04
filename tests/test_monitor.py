@@ -416,6 +416,17 @@ def test_la_pagina_no_carga_nada_de_internet(monitor_mod):
     assert "<script src" not in monitor_mod.PAGINA and "@import" not in monitor_mod.PAGINA
 
 
+def test_el_id_del_empleado_viaja_en_el_estado_y_se_muestra_en_la_tabla(monitor_mod, empleados_json):
+    """El id (emp7…) es el que aparece en los logs y en employees.json: verlo en la tabla evita buscar por nombre."""
+    srv = _servidor(monitor_mod, empleados_json)
+    try:
+        _, cuerpo = _get(srv, "/api/estado")
+        assert [e["id"] for e in json.loads(cuerpo)["empleados"]] == ["e1", "e2"]
+    finally:
+        srv.shutdown()
+    assert 'f.id ? f.id + " · " : ""' in monitor_mod.PAGINA
+
+
 def test_el_selector_usa_el_color_de_texto_de_su_fondo(monitor_mod):
     """El <select> tiene el fondo de los botones (gris oscuro en ambos temas): su texto debe ser el de los botones.
     Con el color de texto normal quedaba casi negro sobre gris oscuro en el tema claro y no se leía."""
