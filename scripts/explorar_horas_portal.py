@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -53,6 +54,46 @@ JS_HORAS = r"""() => {
 }"""
 
 
+# Mapa de lo que hay en un marco (título, texto visible, enlaces y botones) para saber por dónde navegar. Solo lee.
+JS_MAPA = r"""() => {
+  const limpio = s => (s || "").replace(/\s+/g, " ").trim();
+  const enlaces = [...document.querySelectorAll("a[href], [role=menuitem], [role=tab]")].slice(0, 60)
+    .map(e => ({texto: limpio(e.innerText || e.getAttribute("aria-label") || "").slice(0, 60), href: (e.getAttribute("href") || "").slice(0, 160)}))
+    .filter(e => e.texto || e.href);
+  const botones = [...document.querySelectorAll("button, input[type=button], input[type=submit]")].slice(0, 40)
+    .map(e => limpio(e.innerText || e.value || e.getAttribute("aria-label") || "").slice(0, 60)).filter(Boolean);
+  return {titulo: document.title || "", texto: limpio(document.body ? document.body.innerText : "").slice(0, 2500), enlaces: enlaces, botones: botones};
+}"""
+
+INFORME_SEMANAL = "https://gvplanning.geovictoria.com/ModuleReport/WeeklyAttendance"   # marco que el portal abre a veces (visto en los logs)
+
+
+async def _esperar_marcos_estables(page, maximo: float = 15.0, calma: float = 4.0) -> None:
+    """Espera a que la lista de marcos (iframes) deje de cambiar `calma` s: algunos módulos del portal cargan tarde."""
+    inicio, firma, desde = time.monotonic(), None, time.monotonic()
+    while time.monotonic() - inicio < maximo:
+        actual = tuple(sorted(f.url for f in page.frames))
+        if actual != firma:
+            firma, desde = actual, time.monotonic()
+        elif time.monotonic() - desde >= calma:
+            return
+        await asyncio.sleep(0.5)
+
+
+async def _leer_marcos(page) -> dict:
+    """{"marcos": [url], "horas": [...], "mapa": [...]} de la página y de cada iframe. Solo lee."""
+    salida = {"marcos": [], "horas": [], "mapa": []}
+    for marco in page.frames:
+        salida["marcos"].append(marco.url)
+        try:
+            for h in await marco.evaluate(JS_HORAS):
+                salida["horas"].append({"marco": marco.url, **h})
+            salida["mapa"].append({"marco": marco.url, **await marco.evaluate(JS_MAPA)})
+        except Exception as e:
+            salida["horas"].append({"marco": marco.url, "error": str(e).splitlines()[0][:120]})
+    return salida
+
+
 def tachar(valor, secretos):
     """Copia de `valor` (str, list, dict) con cada secreto sustituido por ***. Para no guardar usuarios ni contraseñas."""
     if isinstance(valor, str):
@@ -66,9 +107,10 @@ def tachar(valor, secretos):
     return valor
 
 
-async def explorar(emp: dict, headless: bool, url: str, captura: bool) -> dict:
+async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: str = "") -> dict:
     resultado = {"empleado": emp.get("id"), "fecha": datetime.now().isoformat(timespec="seconds"), "salio_del_login": False,
-                 "url_tras_login": "", "iframe_del_portal": None, "marcos": [], "horas": [], "captura": "", "error": ""}
+                 "url_tras_login": "", "iframe_del_portal": None, "marcos": [], "horas": [], "mapa": [], "informe": None,
+                 "captura": "", "error": ""}
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=headless, args=["--disable-blink-features=AutomationControlled",
                                                                     "--disable-dev-shm-usage", "--no-sandbox"])
@@ -89,14 +131,18 @@ async def explorar(emp: dict, headless: bool, url: str, captura: bool) -> dict:
             resultado["url_tras_login"] = page.url
             if resultado["salio_del_login"]:
                 resultado["iframe_del_portal"] = (await wait_for_iframe(page, max_retries=2)) is not None
-                await page.wait_for_timeout(2000)                       # que terminen de pintar los relojes y tablas
-                for marco in page.frames:
-                    resultado["marcos"].append(marco.url)
+                await _esperar_marcos_estables(page)                    # algunos módulos (informes) cargan tarde
+                resultado.update(await _leer_marcos(page))
+                if informe:                                              # otra pestaña de la MISMA sesión: solo se abre y se lee
+                    pagina2 = await context.new_page()
                     try:
-                        for h in await marco.evaluate(JS_HORAS):
-                            resultado["horas"].append({"marco": marco.url, **h})
+                        await pagina2.goto(informe, wait_until="domcontentloaded", timeout=30000)
+                        await _esperar_marcos_estables(pagina2, maximo=15.0, calma=3.0)
+                        resultado["informe"] = {"url": pagina2.url, **await _leer_marcos(pagina2)}
+                        if captura:
+                            await pagina2.screenshot(path=str(LOGS / f"exploracion_horas_{emp.get('id')}_informe_{datetime.now():%Y%m%d_%H%M%S}.png"), full_page=True)
                     except Exception as e:
-                        resultado["horas"].append({"marco": marco.url, "error": str(e).splitlines()[0][:120]})
+                        resultado["informe"] = {"url": informe, "error": str(e).splitlines()[0][:200]}
                 if captura:
                     LOGS.mkdir(parents=True, exist_ok=True)
                     ruta = LOGS / f"exploracion_horas_{emp.get('id')}_{datetime.now():%Y%m%d_%H%M%S}.png"
@@ -113,6 +159,8 @@ def main() -> int:
     ap.add_argument("--captura", action="store_true", help="guarda también una captura de pantalla")
     ap.add_argument("--headless", action="store_true", help="sin ventana (el portal puede comportarse distinto)")
     ap.add_argument("--url", default=Config.LOGIN_URL, help="URL de login (para pruebas)")
+    ap.add_argument("--informe", nargs="?", const=INFORME_SEMANAL, default="", metavar="URL",
+                    help="además abre esa pantalla (sin valor: el informe semanal de asistencia que el portal a veces carga) y la lee")
     args = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -129,7 +177,7 @@ def main() -> int:
         print(f"❌ {e}")
         return 2
     print(f"Explorando el portal con {emp.get('id')} (no se marca nada)…")
-    r = asyncio.run(explorar(emp, args.headless, args.url, args.captura))
+    r = asyncio.run(explorar(emp, args.headless, args.url, args.captura, args.informe))
     r = tachar(r, [emp.get("usuario"), emp.get("password")])
     LOGS.mkdir(parents=True, exist_ok=True)
     salida = LOGS / f"exploracion_horas_{emp.get('id')}_{datetime.now():%Y%m%d_%H%M%S}.json"
@@ -139,6 +187,10 @@ def main() -> int:
         print(f"⚠️  {r['error']}")
     for h in [h for h in r["horas"] if "texto" in h][:12]:
         print(f"  {'●' if h.get('visible') else '○'} {h['texto'][:40]:40s} {h['ruta'][-70:]}")
+    if r.get("informe"):
+        inf = r["informe"]
+        print(f"Informe {inf.get('url', '')[:70]}: " + (inf["error"] if "error" in inf else
+              f"{len([h for h in inf['horas'] if 'texto' in h])} texto(s) con forma de hora en {len(inf['marcos'])} marco(s)."))
     print(f"\nGuardado en {salida}\nEnvía ese archivo para escribir el lector de la hora del portal.")
     return 0 if r["salio_del_login"] else 1
 
