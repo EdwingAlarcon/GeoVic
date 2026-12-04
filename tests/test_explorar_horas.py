@@ -251,3 +251,29 @@ def test_el_inventario_lista_iconos_y_pastilla_y_solo_pasa_el_raton(mod):
     assert pulsado == 0
     assert any(e["title"] == "Mi Jornada" for e in inv["elementos"]) and any("pill" in e["clase"] or e["tag"] == "button" for e in inv["elementos"])
     assert any("Mi Jornada" in h["aparece"] for h in inv["hover"])
+
+
+def test_el_submenu_de_la_barra_lateral_sale_al_pasar_el_raton_por_el_icono(mod):
+    """Portal real: el icono de la barra lateral (ul.nav a.nav-link) despliega 'Mi Jornada' solo con el ratón encima."""
+    import asyncio
+    html = """<html><body style="margin:0"><ul class="nav flex-column" style="margin:0;padding:0"><li class="nav-item"><a class="nav-link" style="display:block;width:60px;height:44px">ico</a>
+      <div id="sub" style="display:none;position:absolute;left:60px;top:0"><span id="mj">Mi Jornada</span></div></li></ul><div id="res"></div><button id="x" onclick="window.__p=1">Marcar Salida</button>
+      <script>const li=document.querySelector('li'); li.onmouseenter=()=>document.getElementById('sub').style.display='block';
+      document.getElementById('mj').onclick=()=>{document.getElementById('res').textContent='ABIERTA'};</script></body></html>"""
+
+    async def correr():
+        from playwright.async_api import async_playwright
+        async with async_playwright() as p:
+            try:
+                nav = await p.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"no hay navegador: {e}")
+            pag = await nav.new_page()
+            await pag.set_content(html)
+            clics = await mod._navegar(pag, ["Mi Jornada"])
+            res, p_ = await pag.inner_text("#res"), await pag.evaluate("window.__p || 0")
+            await nav.close()
+            return clics, res, p_
+
+    clics, res, pulsado = asyncio.run(correr())
+    assert clics == [{"texto": "Mi Jornada", "ok": True}] and res == "ABIERTA" and pulsado == 0

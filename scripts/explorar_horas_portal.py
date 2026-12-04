@@ -176,6 +176,19 @@ async def _clic_por_texto(page, texto: str) -> bool:
                 ocultos.append(candidatos.nth(i))
         except Exception:
             continue
+    for marco in page.frames:                      # barra lateral: el submenú (p. ej. Mi Jornada) sale al pasar el ratón por sus iconos
+        try:
+            iconos = marco.locator("ul.nav a.nav-link")
+            for i in range(await iconos.count()):
+                await iconos.nth(i).hover(timeout=1500)
+                await page.wait_for_timeout(500)
+                candidatos = marco.get_by_text(texto, exact=True)
+                for j in range(await candidatos.count()):
+                    if await candidatos.nth(j).is_visible():
+                        await candidatos.nth(j).click(timeout=3000)
+                        return True
+        except Exception:
+            continue
     for candidato in ocultos:                      # menú plegado: desplegar con el ratón y volver a intentar; último recurso, forzar
         try:
             await candidato.hover(timeout=1500, force=True)
