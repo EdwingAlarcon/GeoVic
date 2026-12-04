@@ -659,6 +659,12 @@ td{padding:14px 16px;border-bottom:1px solid var(--line2);vertical-align:top}tr:
 tbody tr{transition:background .15s}tbody tr:hover{background:color-mix(in srgb,var(--tx) 3.5%,transparent)}
 .emp{display:flex;gap:12px;align-items:flex-start}.emp-txt{min-width:0}.emp-txt>b{font-weight:600;font-size:14px}
 .sub-emp{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}.sub-emp .nov{margin-top:0}
+.orden{margin-left:auto;display:flex;align-items:center;gap:10px;text-transform:none;letter-spacing:0;font-weight:400;font-size:12px}
+.orden label{display:flex;align-items:center;gap:8px;color:var(--mut)}.orden select{font-size:12px;padding:4px 8px}.orden .b{font-size:11px}
+tr.grupo td{padding:12px 16px 8px;font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--faint);border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--tx) 3%,transparent)}
+tbody tr.grupo:hover{background:transparent}
+tr.grupo button.mini{font:inherit;font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);padding:2px 0;gap:0}
+tr.f-aus td{opacity:.75}tr.f-inact td{opacity:.62}tr.f-aus:hover td,tr.f-inact:hover td{opacity:1}
 .card:has(details:not([open])){min-height:0;align-self:start}
 .av{flex:none;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font:600 13px/1 var(--ff);letter-spacing:.02em;color:#fff;
 background:linear-gradient(145deg,hsl(var(--h) 62% 44%),hsl(var(--h) 60% 32%));box-shadow:inset 0 1px 0 rgba(255,255,255,.3)}
@@ -753,7 +759,7 @@ ul.act .n{min-width:110px}.card{padding:16px}.wrap{margin:0 -16px}.res>div{flex-
    <button id="b-marcar" class="pri" hidden><svg class="ic"><use href="#i-hand"/></svg><span id="t-marcar">Marcar pendientes</span></button>
    <span class="small" id="ctlmsg" role="status"></span></div></section>
  <section class="card"><h2><svg class="ic"><use href="#i-list"/></svg>Resumen del día</h2><div class="res" id="resumen"></div><div class="small" id="alertas" style="margin-top:10px"></div></section>
- <section class="card"><h2><svg class="ic"><use href="#i-users"/></svg>Empleados</h2><div class="wrap"><table><thead><tr><th>Empleado</th><th>Entrada</th><th>Salida</th><th>Último login</th></tr></thead><tbody id="filas"></tbody></table></div></section>
+ <section class="card"><h2><svg class="ic"><use href="#i-users"/></svg>Empleados<span class="orden"><span class="b no_confirmada" id="orden-prob" hidden></span><label>Orden<select id="orden" aria-label="Orden de la tabla"><option value="prioridad">Prioridad (problemas primero)</option><option value="id">ID</option><option value="nombre">Nombre</option><option value="hora">Hora de entrada</option></select></label></span></h2><div class="wrap"><table><thead><tr><th>Empleado</th><th>Entrada</th><th>Salida</th><th>Último login</th></tr></thead><tbody id="filas"></tbody></table></div></section>
  <section class="card"><h2><svg class="ic"><use href="#i-clock"/></svg>Actividad reciente</h2><ul class="act" id="act"></ul></section>
  <section class="card"><details id="logbox"><summary><h2><svg class="ic"><use href="#i-log"/></svg>Log en vivo</h2><span class="small">usuarios y claves ocultos</span></summary>
   <div class="lb small"><select id="logsel" aria-label="Archivo de log"><option value="programador">programador</option><option value="geovictoria">geovictoria (navegador)</option></select>
@@ -805,6 +811,10 @@ const ico = n => { const s = document.createElementNS(NS, "svg"); s.setAttribute
 const E = {pendiente:{t:"Pendiente",i:"clock"}, marcada:{t:"Marcada",i:"check"}, confirmada:{t:"Confirmada",i:"check2"}, no_confirmada:{t:"NO confirmada",i:"warn"}, vencida:{t:"VENCIDA",i:"bad"}};
 const NIV = {ok:{t:"Todo en orden",i:"ok",c:"#1a7f45"}, aviso:{t:"Atención",i:"warn",c:"#d98b00"}, critico:{t:"CRÍTICO",i:"bad",c:"#d92d20"}};
 let sonido = false, ultimoNivel = "ok", ctx = null;
+// Tabla de empleados: orden elegido (se recuerda en este navegador), última lectura (para repintar al cambiar el orden
+// sin esperar 5 s) y si la sección "Inactivos" está abierta (empieza plegada).
+let ULTIMO = null, ordenSel = "prioridad", inactAbierto = false;
+try { const g = localStorage.getItem("geovic_orden"); if (["prioridad", "id", "nombre", "hora"].includes(g)) ordenSel = g; } catch(e) {}
 // Memoria de la lectura anterior, para animar solo lo que cambió. En la primera carga nada destella.
 const PREV = {est:{}, act:new Set(), num:{}, arco:{}}; let primera = true;
 const REDUCIR = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -862,6 +872,8 @@ function aplicarTema(){
 }
 document.getElementById("tema").onclick = () => { temaN = (temaN + 1) % TEMAS.length; aplicarTema(); };
 aplicarTema();
+const selOrden = document.getElementById("orden"); selOrden.value = ordenSel;
+selOrden.onchange = () => { ordenSel = selOrden.value; try { localStorage.setItem("geovic_orden", ordenSel); } catch(e) {} if (ULTIMO) pintar(ULTIMO); };
 document.getElementById("snd").onclick = () => { sonido = !sonido; const b = document.getElementById("snd"); b.replaceChildren(ico(sonido ? "bell" : "bell-off"), el("span","", sonido ? "Sonido encendido" : "Sonido apagado")); if (sonido) pitar(); };
 function insignia(estado){ const e = E[estado] || {t:estado, i:null}; return con(el("span","b "+estado), ...(e.i ? [ico(e.i)] : []), e.t); }
 function favicon(c){ document.getElementById("fav").href = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='" + c + "'/></svg>"); }
@@ -880,6 +892,7 @@ function celda(a, clave){
 function pintar(d){
   const cab = document.getElementById("cab"), tit = document.getElementById("titulo");
   if (d.error){ tit.textContent = "Error: " + d.error; return; }
+  ULTIMO = d;
   const nv = NIV[d.nivel] || NIV.ok; cab.className = "estado " + d.nivel + (!primera && d.nivel !== ultimoNivel ? " nivelcambio" : "");
   document.getElementById("cab-ic").replaceChildren(ico(nv.i)); tit.textContent = nv.t;
   document.getElementById("sub").textContent = new Date(d.ahora).toLocaleString("es-CO", {dateStyle:"full", timeStyle:"short"});
@@ -906,17 +919,39 @@ function pintar(d){
   });
   document.getElementById("alertas").textContent = "Alertas hoy: " + d.alertas.total + (d.alertas.total ? " · " + Object.entries(d.alertas.por_usuario).map(([n,c]) => n + " " + c).join(", ") : "");
 
-  const rank = f => f.entrada && (f.entrada.estado === "vencida" || f.entrada.estado === "no_confirmada") ? 0 : 1;
-  const filas = [...d.empleados].sort((a,b) => rank(a) - rank(b) || String(a.entrada&&a.entrada.programada).localeCompare(String(b.entrada&&b.entrada.programada)));
+  // Grupos: "activo" (debe marcar hoy), "ausente" (vacaciones, licencia, cubierto por otro: vuelve solo) e "inactivo"
+  // (desactivado en employees.json, o desactivado/retirado desde el monitor: sin fecha de vuelta). Los anillos de arriba
+  // cuentan solo a los activos, así que la tabla principal ya coincide con ellos.
+  const hoy = String(d.ahora).slice(0,10);
+  const vigente = n => n.desde <= hoy && (!n.hasta || n.hasta >= hoy);
+  const grupoDe = f => {
+    if (f.activo === false || f.dia === "desactivado") return "inactivo";
+    if ((f.novedades || []).some(n => vigente(n) && (n.tipo === "desactivado" || n.tipo === "retiro"))) return "inactivo";
+    return String(f.dia || "").startsWith("ausente") ? "ausente" : "activo";
+  };
+  const conProblema = f => !!(f.entrada && (f.entrada.estado === "vencida" || f.entrada.estado === "no_confirmada"));
+  const horaDe = f => String(f.entrada && f.entrada.programada);
+  const porId = (a, b) => String(a.id || a.nombre).localeCompare(String(b.id || b.nombre), "es", {numeric:true});   // emp2 antes que emp10
+  const ORDENES = {
+    prioridad: (a, b) => (conProblema(a) ? 0 : 1) - (conProblema(b) ? 0 : 1) || horaDe(a).localeCompare(horaDe(b)) || porId(a, b),
+    id: porId,
+    nombre: (a, b) => String(a.nombre).localeCompare(String(b.nombre), "es", {sensitivity:"base"}) || porId(a, b),
+    hora: (a, b) => horaDe(a).localeCompare(horaDe(b)) || porId(a, b),
+  };
+  const grupos = {activo:[], ausente:[], inactivo:[]};
+  d.empleados.forEach(f => grupos[grupoDe(f)].push(f));
+  Object.values(grupos).forEach(g => g.sort(ORDENES[ordenSel] || ORDENES.prioridad));
+  // Fuera del orden "Prioridad" un problema podría quedar abajo: el contador lo mantiene a la vista.
+  const nProb = d.empleados.filter(conProblema).length, pb = document.getElementById("orden-prob");
+  pb.hidden = !(ordenSel !== "prioridad" && nProb); pb.textContent = nProb + " con problema";
   const tb = document.getElementById("filas"); tb.replaceChildren();
-  filas.forEach(f => {
-    const tr = el("tr", f.entrada && (f.entrada.estado==="vencida"||f.entrada.estado==="no_confirmada") ? "f-crit" : "");
+  const filaEmp = (f, grupo) => {
+    const tr = el("tr", [conProblema(f) ? "f-crit" : "", grupo === "ausente" ? "f-aus" : "", grupo === "inactivo" ? "f-inact" : ""].filter(Boolean).join(" "));
     const t1 = el("td"), caja = el("div","emp"), info = el("div","emp-txt");
     const sub = el("div","sub-emp");   // id · día, y a su lado las acciones (una línea menos por fila)
-    sub.append(el("div","small", (f.id ? f.id + " · " : "") + (f.dia === "desactivado" ? "desactivado (employees.json)" : f.dia)));
+    sub.append(el("div","small", (f.id ? f.id + " · " : "") + (f.dia === "desactivado" ? "desactivado en employees.json (se reactiva a mano)" : f.dia)));
     info.append(el("b","",f.nombre), sub);
     caja.append(avatar(f), info); t1.append(caja);
-    const hoy = String(d.ahora).slice(0,10);
     if (f.reemplazo) info.append(con(el("div","nov"), el("span","b rem", f.reemplazo)));
     (f.novedades || []).forEach(n => {
       const fila = con(el("div","nov"), el("span","b", textoNov(n)));
@@ -934,8 +969,20 @@ function pintar(d){
     const tl = el("td");
     if (f.login) { tl.append(con(el("span", f.login.ok ? "okc" : "error"), ico(f.login.ok ? "check" : "x"), " " + f.login.hora + (f.login.ok ? "" : " " + (f.login.motivo || ""))));
       if (f.fallos_login) tl.append(el("div","small", f.fallos_login + " fallo(s) hoy")); } else tl.append(el("span","na","sin eventos"));
-    tr.append(tl); tb.append(tr);
-  });
+    tr.append(tl);
+    return tr;
+  };
+  const cabeza = (texto, cuenta, plegable, abierto) => {
+    const tr = el("tr","grupo"), td = el("td"); td.colSpan = 4;
+    if (plegable) {
+      const b = el("button","mini", (abierto ? "▾ " : "▸ ") + texto + " (" + cuenta + ")"); b.type = "button"; b.setAttribute("aria-expanded", String(abierto));
+      b.onclick = () => { inactAbierto = !inactAbierto; pintar(ULTIMO); }; td.append(b);
+    } else td.append(texto + " (" + cuenta + ")");
+    tr.append(td); return tr;
+  };
+  grupos.activo.forEach(f => tb.append(filaEmp(f, "activo")));
+  if (grupos.ausente.length) { tb.append(cabeza("Ausentes hoy", grupos.ausente.length, false)); grupos.ausente.forEach(f => tb.append(filaEmp(f, "ausente"))); }
+  if (grupos.inactivo.length) { tb.append(cabeza("Inactivos", grupos.inactivo.length, true, inactAbierto)); if (inactAbierto) grupos.inactivo.forEach(f => tb.append(filaEmp(f, "inactivo"))); }
 
   const a = document.getElementById("act"); a.replaceChildren();
   const vistas = new Set();

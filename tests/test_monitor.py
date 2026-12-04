@@ -428,6 +428,18 @@ def test_el_id_del_empleado_viaja_en_el_estado_y_se_muestra_en_la_tabla(monitor_
     assert 'f.id ? f.id + " · " : ""' in monitor_mod.PAGINA
 
 
+def test_la_tabla_ofrece_orden_y_separa_ausentes_e_inactivos(monitor_mod):
+    """Orden elegible (el numérico evita que emp10 quede antes que emp2) y tres grupos: activos, ausentes e inactivos."""
+    pagina = monitor_mod.PAGINA
+    for valor in ("prioridad", "id", "nombre", "hora"):
+        assert f'<option value="{valor}"' in pagina
+    assert 'id="orden"' in pagina and "{numeric:true}" in pagina and "geovic_orden" in pagina
+    for grupo in ("Ausentes hoy", "Inactivos", 'return "inactivo"', 'return String(f.dia || "").startsWith("ausente")'):
+        assert grupo in pagina
+    # inactivo = desactivado en employees.json O desactivado/retirado desde el monitor; las vacaciones NO lo son
+    assert 'n.tipo === "desactivado" || n.tipo === "retiro"' in pagina
+
+
 def test_el_selector_usa_el_color_de_texto_de_su_fondo(monitor_mod):
     """El <select> debe fijar fondo Y color de texto a la vez, de la misma pareja de variables (ambas se adaptan al tema).
     Antes quedaba casi negro sobre gris oscuro en el tema claro y no se leía: nunca un color sin el fondo que le toca."""
