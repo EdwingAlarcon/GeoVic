@@ -31,6 +31,8 @@ env/
 config/employees.json
 # Novedades del personal (vacaciones, incapacidades...): las escribe el monitor en el servidor
 config/novedades.json
+# Token del monitor (scripts/monitor.py --crear-token): secreto de cada servidor
+config/monitor_token.txt
 
 # Claude Code — configuración local del desarrollador
 .claude/settings.local.json

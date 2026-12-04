@@ -8,6 +8,12 @@ Uso:
   python scripts/monitor.py --abrir                          # además abre el navegador
   python scripts/monitor.py --host 0.0.0.0 --token CLAVE     # accesible por la red, protegido por token
                                                              # (entra con http://SERVIDOR:8765/?t=CLAVE)
+  python scripts/monitor.py --crear-token                    # guarda un token en config/monitor_token.txt
+
+Token (opcional en local, obligatorio en red): --token, o la variable GEOVICTORIA_MONITOR_TOKEN, o el archivo
+config/monitor_token.txt (en este orden). Con token, "estar en el servidor" ya no basta para detener o reiniciar
+el programador: otra cuenta con sesión en el servidor necesita además la clave. Mejor en archivo que en --token,
+porque la línea de comandos de un proceso la pueden leer otras cuentas.
 
 Lee archivos (registros, bitácora, latido, alertas) y no abre el portal ni envía usuarios o
 contraseñas (los empleados se reducen a id, nombre, activo y horario). Lo único que escribe es
@@ -17,6 +23,8 @@ Las alertas son locales: banda roja, título de la pestaña y, si lo activas, un
 import argparse
 import hmac
 import json
+import os
+import secrets
 import sys
 import threading
 import time
@@ -203,6 +211,45 @@ RAIZ = Path(__file__).resolve().parent.parent
 ACCIONES = ("iniciar", "detener", "reiniciar", "marcar_pendientes", "novedad")
 _LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _HOSTS_LOCALES = ("127.0.0.1", "localhost", "::1")
+_TOKEN_MIN = 16          # un token más corto se rechaza: se adivina o se fuerza con facilidad
+_VAR_TOKEN = "GEOVICTORIA_MONITOR_TOKEN"
+
+
+def _ruta_token(raiz: Optional[Path] = None) -> Path:
+    return (raiz or RAIZ) / "config" / "monitor_token.txt"
+
+
+def resolver_token(arg: Optional[str], entorno=None, raiz: Optional[Path] = None) -> Optional[str]:
+    """Token efectivo: --token, si no la variable de entorno, si no config/monitor_token.txt; None si no hay.
+    Lanza ValueError si el token existe pero es demasiado corto o el archivo no se puede leer: un token
+    mal puesto no debe degradar en silencio a "sin token"."""
+    entorno = os.environ if entorno is None else entorno
+    crudo = arg or entorno.get(_VAR_TOKEN) or ""
+    origen = "--token" if arg else _VAR_TOKEN
+    if not crudo.strip():
+        ruta = _ruta_token(raiz)
+        if not ruta.exists():
+            return None
+        try:
+            crudo = ruta.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ValueError(f"No se pudo leer {ruta}: {e}")
+        origen = str(ruta)
+        if not crudo.strip():
+            raise ValueError(f"{ruta} está vacío: bórralo o ejecuta de nuevo con --crear-token.")
+    token = crudo.strip()
+    if len(token) < _TOKEN_MIN:
+        raise ValueError(f"El token de {origen} es demasiado corto (mínimo {_TOKEN_MIN} caracteres).")
+    return token
+
+
+def crear_token(raiz: Optional[Path] = None) -> Path:
+    """Escribe un token aleatorio en config/monitor_token.txt. No pisa uno existente (FileExistsError)."""
+    ruta = _ruta_token(raiz)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    with open(ruta, "x", encoding="utf-8") as f:   # "x": falla si ya existe
+        f.write(secrets.token_urlsafe(24) + "\n")
+    return ruta
 
 
 def ejecutar_accion(accion: str, raiz: Path = RAIZ) -> str:
@@ -263,6 +310,9 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        # Anti-clickjacking: ninguna otra página puede incrustar el monitor (sus botones detienen el programador).
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(cuerpo)
 
@@ -833,7 +883,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Monitor web de solo lectura del programador.")
     parser.add_argument("--host", default="127.0.0.1", help="dirección donde escuchar (por defecto solo este equipo)")
     parser.add_argument("--puerto", type=int, default=PUERTO)
-    parser.add_argument("--token", help="obligatorio si --host no es local")
+    parser.add_argument("--token", help="obligatorio si --host no es local; también vale %s o config/monitor_token.txt" % _VAR_TOKEN)
+    parser.add_argument("--crear-token", action="store_true", help="crea config/monitor_token.txt con un token aleatorio y sale")
     parser.add_argument("--empleados", help="ruta de employees.json (para pruebas)")
     parser.add_argument("--abrir", action="store_true", help="abrir el navegador")
     args = parser.parse_args()
@@ -841,6 +892,21 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     desactivar_seleccion_consola()  # un clic en la ventana no debe congelar el monitor
+
+    if args.crear_token:
+        try:
+            ruta = crear_token()
+        except FileExistsError:
+            print(f"❌ Ya existe {_ruta_token()}; no lo piso. Bórralo a mano si quieres uno nuevo.")
+            return 1
+        print(f"✅ Token creado en {ruta}\n   Reinicia el monitor (detener_monitor.bat y luego monitor.bat) para que lo use.")
+        return 0
+
+    try:
+        args.token = resolver_token(args.token)
+    except ValueError as e:
+        print(f"❌ {e}")
+        return 2
 
     if args.host not in _LOCALES and not args.token:
         print("❌ Para escuchar en la red hay que indicar --token (la página muestra nombres y horarios del personal).")

@@ -145,7 +145,7 @@ if exist "%SRC%\docs" (
 REM config: nunca se pisan los datos propios del servidor (credenciales, festivos adicionales y novedades
 REM del personal que se gestionan desde el monitor).
 REM selectors.json si se actualiza: refleja el DOM actual del portal.
-robocopy "%SRC%\config" "%TARGET%\config" /E /XF employees.json festivos_adicionales.json novedades.json /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%SRC%\config" "%TARGET%\config" /E /XF employees.json festivos_adicionales.json novedades.json monitor_token.txt /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :err_copia
 if not exist "%TARGET%\config\festivos_adicionales.json" (
     if exist "%SRC%\config\festivos_adicionales.json" copy /Y "%SRC%\config\festivos_adicionales.json" "%TARGET%\config\" >nul
