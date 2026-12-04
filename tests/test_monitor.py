@@ -406,6 +406,24 @@ def test_el_rechazo_por_host_ajeno_tambien_lleva_las_cabeceras(monitor_mod, empl
         srv.shutdown()
 
 
+# --- Animaciones de la página ------------------------------------------------
+
+def test_la_pagina_no_carga_nada_de_internet(monitor_mod):
+    """El monitor corre en un servidor sin necesidad de salida a la red: ni CDN, ni fuentes, ni scripts externos."""
+    import re
+    externas = [u for u in re.findall(r"https?://[^\s\"'<>)]+", monitor_mod.PAGINA) if u != "http://www.w3.org/2000/svg"]
+    assert externas == []
+    assert "<script src" not in monitor_mod.PAGINA and "@import" not in monitor_mod.PAGINA
+
+
+def test_cada_animacion_nueva_se_apaga_con_reducir_movimiento(monitor_mod):
+    pagina = monitor_mod.PAGINA
+    bloque = pagina.split("@media (prefers-reduced-motion:reduce){.cambio-ok", 1)[1].split("}}", 1)[0]
+    for clase in (".cambio-mal", ".cambio-neutro", "ul.act li.nuevo", ".estado.nivelcambio", ".bar i"):
+        assert clase in bloque
+    assert "const REDUCIR = matchMedia(" in pagina       # el JS también lo respeta (contadores y barras)
+
+
 # --- Token en archivo / variable de entorno ----------------------------------
 
 def test_sin_token_en_ningun_sitio_no_hay_token(monitor_mod, tmp_path):
