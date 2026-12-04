@@ -5,7 +5,7 @@ Sistema automatizado de marcaje de asistencia para GeoVictoria, configurado espe
 ## 🚀 Instalación Rápida
 
 ### 1️⃣ Requisitos
-- Python 3.8+ ([Descargar](https://www.python.org/downloads/))
+- Python 3.10+ ([Descargar](https://www.python.org/downloads/))
 - Git (opcional)
 
 ### 2️⃣ Instalación

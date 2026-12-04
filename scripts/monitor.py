@@ -228,6 +228,16 @@ _LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _HOSTS_LOCALES = ("127.0.0.1", "localhost", "::1")
 _TOKEN_MIN = 16          # un token más corto se rechaza: se adivina o se fuerza con facilidad
 _VAR_TOKEN = "GEOVICTORIA_MONITOR_TOKEN"
+# Content-Security-Policy. Las respuestas que no son la página (JSON, errores) no cargan nada: default-src 'none'.
+# La página lleva script y estilos en línea: solo se ejecutan los que llevan el nonce de ESA respuesta (cambia en
+# cada una), así que un texto inyectado en la página no ejecutaría nada ni podría cargar recursos ajenos.
+# Los style="" sueltos del HTML se permiten aparte (style-src-attr); el JS cambia estilos por CSSOM, que no se bloquea.
+CSP_BASE = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+
+def csp_pagina(nonce: str) -> str:
+    return (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; "
+            "img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
 
 def _ruta_token(raiz: Optional[Path] = None) -> Path:
@@ -318,7 +328,7 @@ class Manejador(BaseHTTPRequestHandler):
     def log_message(self, *args):  # sin ruido en consola
         pass
 
-    def _responder(self, codigo: int, cuerpo: bytes, tipo: str = "text/html; charset=utf-8") -> None:
+    def _responder(self, codigo: int, cuerpo: bytes, tipo: str = "text/html; charset=utf-8", csp: str = CSP_BASE) -> None:
         self.send_response(codigo)
         self.send_header("Content-Type", tipo)
         self.send_header("Content-Length", str(len(cuerpo)))
@@ -327,7 +337,7 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         # Anti-clickjacking: ninguna otra página puede incrustar el monitor (sus botones detienen el programador).
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", csp)
         self.end_headers()
         self.wfile.write(cuerpo)
 
@@ -532,10 +542,15 @@ class Manejador(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if not self._host_valido():
             self._responder(403, b"Host no permitido", "text/plain; charset=utf-8")
+        elif url.path == "/":
+            # La página es solo estructura (HTML, CSS y JS): no lleva ningún dato. Se sirve sin token a propósito:
+            # el token ya no queda en la URL (la recarga con F5 pide "/" sin él) y todo lo que muestra llega por la
+            # API, que sí lo exige. Sin token, la página avisa "Falta el token: abre la página con ?t=…".
+            nonce = secrets.token_urlsafe(16)
+            pagina = PAGINA.replace("<script>", f'<script nonce="{nonce}">').replace("<style>", f'<style nonce="{nonce}">')
+            self._responder(200, pagina.encode("utf-8"), csp=csp_pagina(nonce))
         elif not self._autorizado(parse_qs(url.query)):
             self._responder(401, "<h1>401</h1><p>Falta el token: abre la página con <code>?t=TOKEN</code>.</p>".encode("utf-8"))
-        elif url.path == "/":
-            self._responder(200, PAGINA.encode("utf-8"))
         elif url.path == "/api/estado":
             self._responder(200, self.server.estado_json(), "application/json; charset=utf-8")
         elif url.path == "/api/control":
@@ -749,8 +764,15 @@ dialog input[type=date],dialog input[type=text]{font:inherit;font-size:14px;padd
  <div class="pie"><button type="button" id="nom-cancelar">Cancelar</button><button type="button" id="nom-restablecer" hidden>Restablecer</button><button type="submit" class="pri" id="nom-guardar">Guardar</button></div>
 </form></dialog>
 <script>
-const Q = new URLSearchParams(location.search), T = Q.get("t");
-const URL_API = "/api/estado" + (T ? "?t=" + encodeURIComponent(T) : "");
+// El token (modo con token) llega en la URL una sola vez: se guarda en esta pestaña (sessionStorage), se quita de
+// la barra de direcciones y del historial, y desde ahí viaja en la cabecera X-Token, nunca en la URL de las llamadas.
+const Q = new URLSearchParams(location.search); let T = Q.get("t");
+try {
+  if (T) { sessionStorage.setItem("geovic_t", T); Q.delete("t"); history.replaceState(null, "", location.pathname + (Q.toString() ? "?" + Q : "")); }
+  else T = sessionStorage.getItem("geovic_t");
+} catch(e) {}
+const H = extra => Object.assign({}, T ? {"X-Token": T} : {}, extra);
+const URL_API = "/api/estado";
 const NS = "http://www.w3.org/2000/svg";
 const ico = n => { const s = document.createElementNS(NS, "svg"); s.setAttribute("class", "ic"); const u = document.createElementNS(NS, "use"); u.setAttribute("href", "#i-" + n); s.append(u); return s; };
 const E = {pendiente:{t:"Pendiente",i:"clock"}, marcada:{t:"Marcada",i:"check"}, confirmada:{t:"Confirmada",i:"check2"}, no_confirmada:{t:"NO confirmada",i:"warn"}, vencida:{t:"VENCIDA",i:"bad"}};
@@ -859,7 +881,7 @@ function pintar(d){
   primera = false;
 }
 async function ciclo(){
-  try { const r = await fetch(URL_API, {cache:"no-store"}); if (r.status === 401) { document.getElementById("titulo").textContent = "Falta el token en la URL (?t=…)"; return; } pintar(await r.json()); }
+  try { const r = await fetch(URL_API, {cache:"no-store", headers:H()}); if (r.status === 401) { document.getElementById("titulo").textContent = "Falta el token: abre la página con ?t=…"; return; } pintar(await r.json()); }
   catch(e){ document.getElementById("titulo").textContent = "Sin conexión con el monitor"; document.getElementById("cab").className = "estado critico"; document.getElementById("cab-ic").replaceChildren(ico("bad")); }
 }
 const TXT = {reiniciar:"reiniciar", detener:"DETENER (no marcará nada hasta que lo inicies)", iniciar:"iniciar"};
@@ -867,8 +889,8 @@ async function accion(nombre, forzar){
   const msg = document.getElementById("ctlmsg"), botones = [...document.querySelectorAll("#ctl button")];
   botones.forEach(b => b.disabled = true); msg.textContent = "Trabajando… (puede tardar unos segundos)";
   try {
-    const r = await fetch("/api/accion" + (T ? "?t=" + encodeURIComponent(T) : ""), {method:"POST",
-      headers:{"Content-Type":"application/json","X-GeoVic-Accion":"1"}, body: JSON.stringify({accion:nombre, forzar:!!forzar})});
+    const r = await fetch("/api/accion", {method:"POST",
+      headers:H({"Content-Type":"application/json","X-GeoVic-Accion":"1"}), body: JSON.stringify({accion:nombre, forzar:!!forzar})});
     const d = await r.json();
     if (r.status === 409 && d.bloqueado && !forzar) {
       msg.textContent = "";
@@ -886,8 +908,8 @@ document.getElementById("b-marcar").onclick = () => {
 // --- Novedades: vacaciones, desactivar, retiro (solo desde este equipo, igual que los botones) ---
 let puedeEditar = false, empNov = null, empNom = null;
 async function enviarNom(cuerpo){
-  const r = await fetch("/api/accion" + (T ? "?t=" + encodeURIComponent(T) : ""), {method:"POST",
-    headers:{"Content-Type":"application/json","X-GeoVic-Accion":"1"}, body: JSON.stringify({accion:"nombre", ...cuerpo})});
+  const r = await fetch("/api/accion", {method:"POST",
+    headers:H({"Content-Type":"application/json","X-GeoVic-Accion":"1"}), body: JSON.stringify({accion:"nombre", ...cuerpo})});
   return r.json();
 }
 function abrirNom(f){
@@ -920,8 +942,8 @@ function textoNov(n){
   return n.motivo + " " + fecha(n.desde) + (n.hasta ? " → " + fecha(n.hasta) : " → sin fecha de fin");
 }
 async function enviarNov(cuerpo, forzar){
-  const r = await fetch("/api/accion" + (T ? "?t=" + encodeURIComponent(T) : ""), {method:"POST",
-    headers:{"Content-Type":"application/json","X-GeoVic-Accion":"1"}, body: JSON.stringify({accion:"novedad", forzar:!!forzar, ...cuerpo})});
+  const r = await fetch("/api/accion", {method:"POST",
+    headers:H({"Content-Type":"application/json","X-GeoVic-Accion":"1"}), body: JSON.stringify({accion:"novedad", forzar:!!forzar, ...cuerpo})});
   const d = await r.json();
   if (r.status === 409 && d.bloqueado && !forzar) {
     if (confirm(d.mensaje + "\n\n¿Guardar de todos modos?")) return enviarNov(cuerpo, true);
@@ -973,7 +995,7 @@ async function terminarNov(f, n, hoy){
 }
 async function cicloControl(){
   try {
-    const r = await fetch("/api/control" + (T ? "?t=" + encodeURIComponent(T) : ""), {cache:"no-store"}); const d = await r.json();
+    const r = await fetch("/api/control", {cache:"no-store", headers:H()}); const d = await r.json();
     if (puedeEditar !== !!d.permitido) { puedeEditar = !!d.permitido; ciclo(); }
     document.getElementById("ctl").hidden = !d.permitido;
     pendientes = d.pendientes || [];
@@ -987,7 +1009,7 @@ async function cicloLog(){
   const pre = document.getElementById("logtxt");
   try {
     const f = document.getElementById("logsel").value;
-    const r = await fetch("/api/log?f=" + f + "&n=300" + (T ? "&t=" + encodeURIComponent(T) : ""), {cache:"no-store"});
+    const r = await fetch("/api/log?f=" + f + "&n=300", {cache:"no-store", headers:H()});
     const d = await r.json(); const solo = document.getElementById("logsolo").checked;
     const abajo = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
     pre.replaceChildren();
@@ -1045,6 +1067,9 @@ def main() -> int:
         print(f"❌ No se pudo abrir el puerto {args.puerto}: {e}\n   ¿Ya hay un monitor abierto? Usa --puerto OTRO.")
         return 1
 
+    if args.host not in _LOCALES:
+        print("⚠️  Modo red: el monitor habla HTTP SIN cifrar. El token, los nombres y los horarios viajan en claro por la red.\n"
+              "   Úsalo solo en una red de confianza, o mejor deja el monitor en local y entra por un túnel (SSH o VPN).")
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '') else args.host}:{args.puerto}/" + (f"?t={args.token}" if args.token else "")
     contar_instancias()  # la primera lectura de procesos tarda varios segundos en Windows; así la página abre al instante
     print(f"✅ Monitor en {url}   (Ctrl+C para cerrar)")

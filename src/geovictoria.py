@@ -30,6 +30,12 @@ class Config:
     LOGIN_URL = os.getenv("GEOVICTORIA_LOGIN_URL", "https://clients.geovictoria.com/account/login?ReturnUrl=%2f")
     IFRAME_DOMAIN = "gvportal.geovictoria.com"
     IFRAME_TIMEOUT = 30000
+    # Espera del iframe tras cargar la página: antes era una pausa FIJA de 4 s siempre. Ahora se sondea cada
+    # IFRAME_SONDEO s y se sigue cuando el iframe lleva IFRAME_ASENTAR s presente y estable (no se está recreando),
+    # con el MISMO tope de antes (IFRAME_ESPERA): en el peor caso espera lo que esperaba, nunca más.
+    IFRAME_ESPERA = 4.0
+    IFRAME_SONDEO = 0.25
+    IFRAME_ASENTAR = 1.0
     BUTTON_TIMEOUT = 5000
     MAX_RETRIES = 2
     RETRY_DELAY = 1
@@ -110,6 +116,33 @@ def get_credentials(empleado: Optional[Dict] = None):
     return usuario, password
 
 
+def _frame_del_portal(page):
+    """El iframe del portal (el primero cuya URL es del dominio esperado y no está desprendido), o None."""
+    for frame in page.frames:
+        if Config.IFRAME_DOMAIN in frame.url and not frame.is_detached():
+            return frame
+    return None
+
+
+async def _esperar_iframe_estable(page) -> None:
+    """Espera a que el iframe exista y lleve IFRAME_ASENTAR s presente (señal de que no se está recreando).
+
+    Sustituye a la pausa fija de 4 s: con el iframe ya cargado sigue tras ~1 s, y si tarda o no aparece espera
+    como mucho IFRAME_ESPERA s, igual que antes. No decide nada: quien llama vuelve a buscar el frame después.
+    """
+    inicio = time.monotonic()
+    visto, visto_desde = None, None
+    while time.monotonic() - inicio < Config.IFRAME_ESPERA:
+        frame = _frame_del_portal(page)
+        if frame is None:
+            visto, visto_desde = None, None            # no está: vuelve a contar cuando aparezca
+        elif frame is not visto:
+            visto, visto_desde = frame, time.monotonic()   # apareció, o es OTRO (se recreó): cuenta desde ahora
+        elif time.monotonic() - visto_desde >= Config.IFRAME_ASENTAR:
+            return
+        await asyncio.sleep(Config.IFRAME_SONDEO)
+
+
 async def wait_for_iframe(page, tag: str = "", max_retries: int = 2):
     """Espera y busca el iframe con reintentos."""
     for attempt in range(1, max_retries + 1):
@@ -122,17 +155,17 @@ async def wait_for_iframe(page, tag: str = "", max_retries: int = 2):
             except PlaywrightTimeoutError:
                 pass
 
-            await asyncio.sleep(4)
+            await _esperar_iframe_estable(page)
 
             frames_urls = [f.url for f in page.frames]
             logger.info(f"{tag}Frames disponibles (intento {attempt}): {len(page.frames)}")
             for idx, url in enumerate(frames_urls):
                 logger.info(f"{tag}  Frame {idx}: {url}")
 
-            for frame in page.frames:
-                if Config.IFRAME_DOMAIN in frame.url:
-                    logger.info(f"{tag}✅ Iframe encontrado: {frame.url}")
-                    return frame
+            frame = _frame_del_portal(page)
+            if frame is not None:
+                logger.info(f"{tag}✅ Iframe encontrado: {frame.url}")
+                return frame
 
             if attempt < max_retries:
                 logger.warning(f"{tag}Iframe no encontrado en intento {attempt}, reintentando...")
