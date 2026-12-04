@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src import bitacora, control_programador, credenciales, nombres, novedades
+from src import bitacora, control_programador, credenciales, historial, nombres, novedades
 from src import empleados as empleados_mod
 from src.control_concurrencia import desactivar_seleccion_consola
 from src import diagnostico_login as dl
@@ -177,6 +177,17 @@ def leer_estado(ruta_empleados: Optional[Path] = None, ahora: Optional[datetime]
                                                                      "NO aplicará vacaciones ni desactivaciones."})
         estado["nivel"] = "critico"
     return estado
+
+
+def leer_historial(ruta_empleados: Optional[Path] = None, dias: int = 14, hoy=None) -> Dict:
+    """Historial de marcajes de los últimos `dias` días (ver src/historial.py). Solo lectura, sin credenciales."""
+    try:
+        crudos = dl.leer_empleados(ruta_empleados) if ruta_empleados else dl.leer_empleados()
+    except (ValueError, OSError) as e:
+        return {"error": f"No se pudo leer la lista de empleados: {e}"}
+    mapa_nombres, _ = nombres.leer(_ruta_nombres(ruta_empleados))       # mismos nombres que ve la tabla
+    empleados = _sin_credenciales(nombres.aplicar(crudos, mapa_nombres))
+    return historial.construir(_leer_registros(empleados), empleados, dias, hoy or datetime.now().date())
 
 
 _LOGS_VISIBLES = {"programador": "programador", "geovictoria": "geovictoria"}
@@ -559,6 +570,13 @@ class Manejador(BaseHTTPRequestHandler):
                       "pendientes": [{"nombre": p["nombre"], "accion": p["accion"]}
                                      for p in estado_monitor.pendientes_de_marcar(estado)]}
             self._responder(200, json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        elif url.path == "/api/historial":
+            try:
+                dias = int((parse_qs(url.query).get("dias") or ["14"])[0])
+            except ValueError:
+                dias = 14
+            cuerpo = json.dumps(leer_historial(self.server.ruta_empleados, dias), ensure_ascii=False).encode("utf-8")
+            self._responder(200, cuerpo, "application/json; charset=utf-8")
         elif url.path == "/api/log":
             consulta = parse_qs(url.query)
             try:
@@ -663,6 +681,16 @@ tbody tr{transition:background .15s}tbody tr:hover{background:color-mix(in srgb,
 .orden label{display:flex;align-items:center;gap:8px;color:var(--mut)}.orden select{font-size:12px;padding:4px 8px}.orden .b{font-size:11px}
 tr.grupo td{padding:12px 16px 8px;font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--faint);border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--tx) 3%,transparent)}
 tbody tr.grupo:hover{background:transparent}
+#hist{grid-column:1/-1}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;padding:6px 14px;font-size:12px;background:transparent;color:var(--mut)}
+.seg button[aria-pressed="true"],.seg button[aria-pressed="true"]:hover:not(:disabled){background:var(--pri);color:#fff}
+table.hist{width:auto;min-width:0}table.hist th,table.hist td{padding:8px 10px;text-align:center;white-space:nowrap}
+table.hist th:first-child,table.hist td:first-child{text-align:left;position:sticky;left:0;z-index:1;background:color-mix(in srgb,var(--tx) 4%,var(--bg))}
+table.hist td{font-family:var(--fm);font-size:12px;color:var(--mut)}table.hist td.h-res{color:var(--tx)}
+table.hist td.h-raro{color:var(--av);font-weight:700;background:color-mix(in srgb,var(--av) 14%,transparent)}
+table.hist td.h-portal{font-style:italic;text-decoration:underline dotted}table.hist td.h-vacio{opacity:.45}
+table.hist .nombre{font:600 13px var(--ff);color:var(--tx)}table.hist td:first-child .small{font-family:var(--fm)}
 tr.grupo button.mini{font:inherit;font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);padding:2px 0;gap:0}
 tr.f-aus td{opacity:.75}tr.f-inact td{opacity:.62}tr.f-aus:hover td,tr.f-inact:hover td{opacity:1}
 .card:has(details:not([open])){min-height:0;align-self:start}
@@ -765,6 +793,12 @@ ul.act .n{min-width:110px}.card{padding:16px}.wrap{margin:0 -16px}.res>div{flex-
   <div class="lb small"><select id="logsel" aria-label="Archivo de log"><option value="programador">programador</option><option value="geovictoria">geovictoria (navegador)</option></select>
    <label><input type="checkbox" id="logsolo"> solo avisos y errores</label> <span id="logarch"></span></div>
   <pre id="logtxt" class="log">Abre este panel para ver el log.</pre></details></section>
+ <section class="card" id="hist"><details id="histbox"><summary><h2><svg class="ic"><use href="#i-clock"/></svg>Historial de marcajes</h2><span class="small">hora de cada entrada y salida por día (auditoría)</span></summary>
+  <div class="lb small"><span class="seg" role="group" aria-label="Acción"><button type="button" id="h-entrada" aria-pressed="true">Entrada</button><button type="button" id="h-salida" aria-pressed="false">Salida</button></span>
+   <label>Días <select id="hist-dias" aria-label="Días a mostrar"><option value="7">7</option><option value="14" selected>14</option><option value="30">30</option></select></label>
+   <button type="button" id="h-csv"><svg class="ic"><use href="#i-list"/></svg>Exportar CSV</button> <span id="hist-msg" class="error"></span></div>
+  <div class="wrap"><table class="hist"><thead id="hist-cab"></thead><tbody id="hist-filas"></tbody></table></div>
+  <div class="small" id="hist-pie" style="margin-top:10px"></div></details></section>
  <footer><span class="pulso" aria-hidden="true"></span><span>Se actualiza cada 5 s · <span id="ult"></span></span>
   <span>Solo lectura (salvo los botones y las novedades, solo desde este equipo)</span>
   <span class="der"><button id="tema" title="Cambiar el tema"><svg class="ic"><use href="#i-contrast"/></svg><span>Tema: automático</span></button>
@@ -874,6 +908,51 @@ document.getElementById("tema").onclick = () => { temaN = (temaN + 1) % TEMAS.le
 aplicarTema();
 const selOrden = document.getElementById("orden"); selOrden.value = ordenSel;
 selOrden.onchange = () => { ordenSel = selOrden.value; try { localStorage.setItem("geovic_orden", ordenSel); } catch(e) {} if (ULTIMO) pintar(ULTIMO); };
+// Historial de marcajes (auditoría): matriz empleado × día con la hora de cada clic del programador, resumen por empleado
+// (mediana, variación típica, rango) y exportación a CSV. Se carga al abrir el panel y se refresca cada minuto mientras está abierto.
+let histDatos = null, histAccion = "entrada";
+const DIAS_SEM = ["D","L","M","M","J","V","S"], h$ = id => document.getElementById(id);
+async function cargarHist(){
+  if (!h$("histbox").open) return;
+  try {
+    const r = await fetch("/api/historial?dias=" + encodeURIComponent(h$("hist-dias").value), {cache:"no-store", headers:H()});
+    if (r.status === 401) { h$("hist-msg").textContent = "Falta el token."; return; }
+    histDatos = await r.json(); h$("hist-msg").textContent = ""; pintarHist();
+  } catch(e) { h$("hist-msg").textContent = "No se pudo cargar el historial."; }
+}
+function pintarHist(){
+  const d = histDatos, cab = h$("hist-cab"), cuerpo = h$("hist-filas"); cab.replaceChildren(); cuerpo.replaceChildren();
+  if (!d || d.error) { h$("hist-pie").textContent = d && d.error ? d.error : ""; return; }
+  const f0 = el("tr"); f0.append(el("th","","Empleado"));
+  d.dias.forEach(dia => { const f = new Date(dia + "T12:00:00"); f0.append(el("th","", String(f.getDate()).padStart(2,"0") + "/" + String(f.getMonth() + 1).padStart(2,"0") + " " + DIAS_SEM[f.getDay()])); });
+  ["Mediana","Típica","Rango"].forEach(t => f0.append(el("th","",t))); cab.append(f0);
+  d.empleados.forEach(e => {
+    const m = e.marcas[histAccion] || {}, r = e.resumen[histAccion], tr = el("tr"), t1 = el("td");
+    t1.append(el("div","nombre",e.nombre), el("div","small", e.id + (e.activo ? "" : " · inactivo"))); tr.append(t1);
+    d.dias.forEach(dia => {
+      const x = m[dia], td = el("td", x ? ((x.raro ? "h-raro" : "") + (x.origen === "portal" ? " h-portal" : "")).trim() : "h-vacio", x ? x.hora : "·");
+      if (x) td.title = "origen: " + (x.origen || "?") + " · " + (x.desvio_s > 0 ? "+" : "") + x.desvio_s + " s respecto a su mediana";
+      tr.append(td);
+    });
+    tr.append(el("td","h-res", r ? r.mediana : "—"), el("td","h-res", r ? "±" + r.tipica_s + " s" : "—"), el("td","h-res", r ? r.rango_s + " s" : "—"));
+    cuerpo.append(tr);
+  });
+  const raros = d.empleados.reduce((s, e) => s + ((e.resumen[histAccion] || {}).raros || 0), 0);
+  h$("hist-pie").textContent = "Hora del clic del programador (el portal guarda la suya, con ~1 s de margen: el registro que vale es el del portal). Resaltado: a más de "
+    + d.umbral_s + " s de la mediana del empleado" + (raros ? " (" + raros + " en esta vista)" : "") + ". Cursiva = marcado desde el portal.";
+}
+function exportarCsv(){
+  if (!histDatos || histDatos.error) return;
+  const celda = v => { let s = String(v === null || v === undefined ? "" : v); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };   // sin fórmulas en Excel
+  const filas = [["id","nombre","accion","fecha","hora","origen","desvio_s_vs_mediana"]];
+  histDatos.empleados.forEach(e => ["entrada","salida"].forEach(a => Object.entries(e.marcas[a] || {}).forEach(([dia, x]) => filas.push([e.id, e.nombre, a, dia, x.hora, x.origen, x.desvio_s]))));
+  const blob = new Blob(["﻿" + filas.map(f => f.map(celda).join(",")).join("\r\n")], {type:"text/csv;charset=utf-8"});
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "marcajes_" + new Date().toISOString().slice(0, 10) + ".csv";
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+h$("histbox").ontoggle = cargarHist; h$("hist-dias").onchange = cargarHist; h$("h-csv").onclick = exportarCsv;
+["entrada","salida"].forEach(a => h$("h-" + a).onclick = () => { histAccion = a; ["entrada","salida"].forEach(b => h$("h-" + b).setAttribute("aria-pressed", String(b === a))); pintarHist(); });
+setInterval(cargarHist, 60000);
 document.getElementById("snd").onclick = () => { sonido = !sonido; const b = document.getElementById("snd"); b.replaceChildren(ico(sonido ? "bell" : "bell-off"), el("span","", sonido ? "Sonido encendido" : "Sonido apagado")); if (sonido) pitar(); };
 function insignia(estado){ const e = E[estado] || {t:estado, i:null}; return con(el("span","b "+estado), ...(e.i ? [ico(e.i)] : []), e.t); }
 function favicon(c){ document.getElementById("fav").href = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='" + c + "'/></svg>"); }

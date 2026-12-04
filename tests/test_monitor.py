@@ -440,6 +440,35 @@ def test_la_tabla_ofrece_orden_y_separa_ausentes_e_inactivos(monitor_mod):
     assert 'n.tipo === "desactivado" || n.tipo === "retiro"' in pagina
 
 
+def test_historial_por_la_api_exige_token_y_no_lleva_credenciales(monitor_mod, empleados_json, tmp_path):
+    hoy = datetime.now().date().isoformat()
+    (tmp_path / "registro_e1.json").write_text(json.dumps({hoy: {"ENTRADA SEMANA (L-V)": {
+        "ejecutado": True, "hora": f"{hoy}T08:01:12.5", "origen": "programador"}}}), encoding="utf-8")
+    srv = _servidor(monitor_mod, empleados_json, token="clave-larga-de-prueba")
+    cab = {"X-Token": "clave-larga-de-prueba"}
+    try:
+        assert _get(srv, "/api/historial")[0] == 401
+        estado, cuerpo = _get(srv, "/api/historial?dias=7", cab)
+        datos = json.loads(cuerpo)
+        assert estado == 200 and datos["dias_pedidos"] == 7 and [e["id"] for e in datos["empleados"]] == ["e1"]
+        assert datos["empleados"][0]["marcas"]["entrada"][hoy]["hora"] == "08:01:12"
+        assert SECRETO not in cuerpo and "ana@correo.test" not in cuerpo
+        assert json.loads(_get(srv, "/api/historial?dias=basura", cab)[1])["dias_pedidos"] == 14
+        assert json.loads(_get(srv, "/api/historial?dias=999", cab)[1])["dias_pedidos"] == 30
+    finally:
+        srv.shutdown()
+
+
+def test_la_pagina_trae_el_historial_con_csv_sin_innerhtml(monitor_mod):
+    pagina = monitor_mod.PAGINA
+    for texto in ('id="histbox"', "/api/historial", "exportarCsv", 'id="h-csv"', 'id="hist-dias"', "desvio_s_vs_mediana"):
+        assert texto in pagina
+    assert "innerHTML" not in pagina and "<script src" not in pagina        # nombres y horas siempre como texto
+    # Las celdas del historial no pueden usar clases que ya tienen estilo propio en otra parte (.res es el "Resumen del día",
+    # display:grid: apilaba Mediana/Típica/Rango en una sola columna).
+    assert 'el("td","res"' not in pagina and 'el("td","h-res"' in pagina
+
+
 def test_el_selector_usa_el_color_de_texto_de_su_fondo(monitor_mod):
     """El <select> debe fijar fondo Y color de texto a la vez, de la misma pareja de variables (ambas se adaptan al tema).
     Antes quedaba casi negro sobre gris oscuro en el tema claro y no se leía: nunca un color sin el fondo que le toca."""
