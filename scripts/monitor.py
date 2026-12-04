@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src import bitacora, control_programador, credenciales, historial, nombres, novedades, vigilante
+from src import bitacora, conciliacion, control_programador, credenciales, historial, nombres, novedades, vigilante
 from src import empleados as empleados_mod
 from src.control_concurrencia import desactivar_seleccion_consola
 from src import diagnostico_login as dl
@@ -182,6 +182,21 @@ def leer_estado(ruta_empleados: Optional[Path] = None, ahora: Optional[datetime]
         textos = ([f"{r['nombre']}: {r['accion']} a las {r['hora']}, {_dur(r['desvio_s'])} {'después' if r['desvio_s'] > 0 else 'antes'} de lo habitual ({r['mediana']})"
                    for r in raras] if len(raras) <= 3 else
                   [f"{len(raras)} marcajes de hoy se apartan más de {historial.UMBRAL_S} s de lo habitual de cada empleado (ver Historial de marcajes)"])
+        for t in textos:
+            estado["mensajes"].append({"nivel": "aviso", "texto": t})
+        if estado.get("nivel") == "ok":
+            estado["nivel"] = "aviso"
+    # Diferencias con lo que el PORTAL guardó (lo deja scripts/leer_portal.py en portal_<id>.json): el portal es la verdad
+    graves = []
+    for e in empleados:
+        for x in conciliacion.discrepancias_de(bitacora.LOG_DIR, e["id"], registros.get(e["id"], {}), hoy):
+            graves.append({**x, "nombre": e.get("nombre")})
+    if graves:
+        def _txt(x):
+            que = "el portal no tiene la marca" if x["tipo"] == "falta_en_portal" else f"el portal dice {x['portal']}"
+            return f"{x['nombre']}: {x['fecha']} {x['accion']}: programador {x['local']}, {que}"
+        textos = ([_txt(x) for x in graves] if len(graves) <= 3 else
+                  [f"{len(graves)} diferencias entre lo marcado y lo que guardó el portal en los últimos 7 días (ejecuta leer_portal.bat para verlas)"])
         for t in textos:
             estado["mensajes"].append({"nivel": "aviso", "texto": t})
         if estado.get("nivel") == "ok":
