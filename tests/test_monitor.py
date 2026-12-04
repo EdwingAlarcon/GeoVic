@@ -368,3 +368,92 @@ def test_marcar_pendientes_informa_si_no_se_pudo_lanzar(monitor_mod, empleados_j
         assert estado == 500 and "no hay python" in cuerpo["mensaje"]
     finally:
         srv.shutdown()
+
+
+# --- Anti-clickjacking -------------------------------------------------------
+
+def _cabeceras(srv, camino, cabeceras=None):
+    c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=30)
+    c.request("GET", camino, headers=cabeceras or {})
+    r = c.getresponse()
+    r.read()
+    return r.status, {k.lower(): v for k, v in r.getheaders()}
+
+
+def test_ninguna_respuesta_se_puede_incrustar_en_otra_pagina(monitor_mod, empleados_json):
+    """Los botones del monitor detienen el programador: una página ajena no debe poder ponerlo en un iframe."""
+    srv = _servidor(monitor_mod, empleados_json, token="clave-larga-de-prueba")
+    try:
+        casos = [("/", None, 401),                                  # 401 sin token
+                 ("/?t=clave-larga-de-prueba", None, 200),          # la página
+                 ("/api/estado?t=clave-larga-de-prueba", None, 200),  # JSON
+                 ("/api/estado?t=clave-larga-de-prueba", {"Host": "malo.example"}, 200)]
+        for camino, extra, esperado in casos:
+            estado, h = _cabeceras(srv, camino, extra)
+            assert estado == esperado
+            assert h.get("x-frame-options") == "DENY", camino
+            assert "frame-ancestors 'none'" in h.get("content-security-policy", ""), camino
+    finally:
+        srv.shutdown()
+
+
+def test_el_rechazo_por_host_ajeno_tambien_lleva_las_cabeceras(monitor_mod, empleados_json):
+    srv = _servidor(monitor_mod, empleados_json)
+    try:
+        estado, h = _cabeceras(srv, "/api/estado", {"Host": "malo.example:8765"})
+        assert estado == 403 and h.get("x-frame-options") == "DENY"
+    finally:
+        srv.shutdown()
+
+
+# --- Token en archivo / variable de entorno ----------------------------------
+
+def test_sin_token_en_ningun_sitio_no_hay_token(monitor_mod, tmp_path):
+    assert monitor_mod.resolver_token(None, entorno={}, raiz=tmp_path) is None
+
+
+def test_el_token_se_toma_en_orden_argumento_entorno_archivo(monitor_mod, tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "monitor_token.txt").write_text("token-del-archivo-0123456789\n", encoding="utf-8")
+    entorno = {"GEOVICTORIA_MONITOR_TOKEN": "token-del-entorno-0123456789"}
+    assert monitor_mod.resolver_token("token-del-argumento-012345", entorno, tmp_path) == "token-del-argumento-012345"
+    assert monitor_mod.resolver_token(None, entorno, tmp_path) == "token-del-entorno-0123456789"
+    assert monitor_mod.resolver_token(None, {}, tmp_path) == "token-del-archivo-0123456789"   # sin salto de línea
+
+
+def test_un_token_corto_o_un_archivo_vacio_se_rechaza_en_vez_de_degradar_a_sin_token(monitor_mod, tmp_path):
+    with pytest.raises(ValueError, match="demasiado corto"):
+        monitor_mod.resolver_token("corto", {}, tmp_path)
+    with pytest.raises(ValueError, match="demasiado corto"):
+        monitor_mod.resolver_token(None, {"GEOVICTORIA_MONITOR_TOKEN": "corto"}, tmp_path)
+    (tmp_path / "config").mkdir()
+    ruta = tmp_path / "config" / "monitor_token.txt"
+    ruta.write_text("  \n", encoding="utf-8")
+    with pytest.raises(ValueError, match="vacío"):
+        monitor_mod.resolver_token(None, {}, tmp_path)
+    ruta.write_text("corto\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="demasiado corto"):
+        monitor_mod.resolver_token(None, {}, tmp_path)
+
+
+def test_crear_token_genera_uno_valido_y_no_pisa_el_existente(monitor_mod, tmp_path):
+    ruta = monitor_mod.crear_token(tmp_path)
+    assert ruta == tmp_path / "config" / "monitor_token.txt"
+    token = monitor_mod.resolver_token(None, {}, tmp_path)
+    assert len(token) >= 16
+    with pytest.raises(FileExistsError):
+        monitor_mod.crear_token(tmp_path)
+    assert monitor_mod.resolver_token(None, {}, tmp_path) == token      # el original sigue ahí
+
+
+def test_con_el_token_del_archivo_en_local_las_acciones_exigen_la_clave(monitor_mod, empleados_json, tmp_path):
+    """Caso del servidor: otra cuenta con sesión en el equipo llega a 127.0.0.1 pero no conoce la clave."""
+    monitor_mod.crear_token(tmp_path)
+    token = monitor_mod.resolver_token(None, {}, tmp_path)
+    srv = _servidor(monitor_mod, empleados_json, token=token)
+    try:
+        assert _get(srv, "/api/estado")[0] == 401
+        assert _post(srv, {"accion": "detener"}, OK)[0] == 401
+        assert _get(srv, "/api/estado?t=" + token)[0] == 200
+    finally:
+        srv.shutdown()
