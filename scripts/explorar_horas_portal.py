@@ -93,6 +93,60 @@ JS_TABLAS = r"""() => {
 }"""
 
 # Solo se navega por el menú: jamás se pulsa nada que marque, guarde, envíe o borre.
+# Inventario SIN pulsar nada: elementos clicables (iconos del menú, la pastilla del cronómetro) con su texto, título, clases y
+# posición, para saber qué selector pulsar después.
+JS_ESTRUCTURA = r"""() => {
+  const r = [];
+  const sel = 'a, button, [role=button], [onclick], [title], [aria-label], [data-original-title], [class*=pill], [class*=timer], [class*=menu] li, nav li, i, svg';
+  for (const e of document.querySelectorAll(sel)) {
+    const b = e.getBoundingClientRect();
+    if (!b.width || !b.height) continue;
+    r.push({tag: e.tagName.toLowerCase(), texto: (e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 50),
+            title: e.getAttribute('title') || e.getAttribute('data-original-title') || '', aria: e.getAttribute('aria-label') || '',
+            id: e.id || '', clase: (e.getAttribute('class') || '').toString().slice(0, 90), href: (e.getAttribute('href') || '').slice(0, 80),
+            x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height),
+            padre: e.parentElement ? (e.parentElement.tagName.toLowerCase() + '.' + (e.parentElement.getAttribute('class') || '').toString().slice(0, 50)) : ''});
+    if (r.length >= 250) break;
+  }
+  return r;
+}"""
+
+
+async def _inventario(page) -> dict:
+    """Inventario de elementos clicables por marco y textos que aparecen al pasar el ratón por la barra lateral y la superior.
+    Solo pasa el ratón (hover): no pulsa nada, así que no puede marcar."""
+    salida = {"elementos": [], "hover": []}
+    for marco in page.frames:
+        try:
+            for e in await marco.evaluate(JS_ESTRUCTURA):
+                salida["elementos"].append({"marco": marco.url, **e})
+        except Exception:
+            continue
+    zonas = [e for e in salida["elementos"] if (e["x"] < 80 and e["y"] > 45) or e["y"] < 45]     # barra lateral y barra superior
+    vistos = set()
+    for e in zonas[:40]:
+        clave = (e["marco"], e["x"], e["y"], e["w"], e["h"])
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        for marco in page.frames:
+            if marco.url != e["marco"]:
+                continue
+            try:
+                antes = await marco.evaluate("() => document.body.innerText")
+                await page.mouse.move(e["x"] + e["w"] / 2, e["y"] + e["h"] / 2)
+                await page.wait_for_timeout(500)
+                despues = await marco.evaluate("() => document.body.innerText")
+                lineas = antes.splitlines()
+                nuevo = [l.strip() for l in despues.splitlines() if l.strip() and l not in lineas]
+                if nuevo:
+                    salida["hover"].append({"x": e["x"], "y": e["y"], "w": e["w"], "h": e["h"], "tag": e["tag"], "clase": e["clase"], "aparece": nuevo[:8]})
+            except Exception:
+                pass
+            break
+    return salida
+
+
 PROHIBIDO = re.compile(r"marcar|iniciar|finalizar|registrar|guardar|enviar|aprobar|rechazar|eliminar|borrar|cancelar|solicitar|confirmar", re.I)
 
 
@@ -189,9 +243,9 @@ def tachar(valor, secretos):
     return valor
 
 
-async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: str = "", ruta=()) -> dict:
+async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: str = "", ruta=(), estructura: bool = False) -> dict:
     ruta = validar_ruta(ruta)                                    # antes de abrir nada: un recorrido peligroso se rechaza ya
-    resultado = {"empleado": emp.get("id"), "fecha": datetime.now().isoformat(timespec="seconds"), "salio_del_login": False,
+    resultado = {"estructura": None,"empleado": emp.get("id"), "fecha": datetime.now().isoformat(timespec="seconds"), "salio_del_login": False,
                  "url_tras_login": "", "iframe_del_portal": None, "marcos": [], "horas": [], "mapa": [], "tablas": [],
                  "navegacion": None, "informe": None, "captura": "", "error": ""}
     async with async_playwright() as p:
@@ -216,7 +270,9 @@ async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: 
                 resultado["iframe_del_portal"] = (await wait_for_iframe(page, max_retries=2)) is not None
                 await _esperar_marcos_estables(page)                    # algunos módulos (informes) cargan tarde
                 resultado.update(await _leer_marcos(page))
-                if ruta:                                                 # navegar el menú (p. ej. Reportes > Mi Jornada) y leer lo que muestre
+                if estructura:                                           # solo hover: inventario de iconos y de la pastilla del cronómetro
+                    resultado["estructura"] = await _inventario(page)
+                if ruta:                                               # navegar el menú (p. ej. Reportes > Mi Jornada) y leer lo que muestre
                     clics = await _navegar(page, ruta)
                     await _esperar_marcos_estables(page, maximo=12.0, calma=3.0)
                     leido = await _leer_marcos(page)
@@ -258,6 +314,8 @@ def main() -> int:
                     help="además abre esa pantalla (sin valor: el informe semanal de asistencia que el portal a veces carga) y la lee")
     ap.add_argument("--ir", nargs="+", metavar="TEXTO", default=[],
                     help='recorrido del menú, un texto por paso: --ir Reportes "Mi Jornada" (solo navegación; rechaza todo lo que parezca una acción)')
+    ap.add_argument("--estructura", action="store_true",
+                    help="inventario de iconos y de la pastilla del cronómetro (solo pasa el ratón, no pulsa nada)")
     args = ap.parse_args()
     try:
         validar_ruta(args.ir)
@@ -279,7 +337,7 @@ def main() -> int:
         print(f"❌ {e}")
         return 2
     print(f"Explorando el portal con {emp.get('id')} (no se marca nada)…")
-    r = asyncio.run(explorar(emp, args.headless, args.url, args.captura, args.informe, args.ir))
+    r = asyncio.run(explorar(emp, args.headless, args.url, args.captura, args.informe, args.ir, args.estructura))
     r = tachar(r, [emp.get("usuario"), emp.get("password")])
     LOGS.mkdir(parents=True, exist_ok=True)
     salida = LOGS / f"exploracion_horas_{emp.get('id')}_{datetime.now():%Y%m%d_%H%M%S}.json"

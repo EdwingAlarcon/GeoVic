@@ -222,3 +222,32 @@ def test_tachar_quita_usuario_y_contrasena_de_todo_el_resultado(mod):
 
 def test_tachar_prefiere_el_secreto_mas_largo(mod):
     assert mod.tachar("clave abc123456", ["abc", "abc123456"]) == "clave ***"
+
+
+def test_el_inventario_lista_iconos_y_pastilla_y_solo_pasa_el_raton(mod):
+    """--estructura: inventario de clicables y textos que salen al pasar el ratón; jamás pulsa (el botón de la pastilla no se activa)."""
+    import asyncio
+    html = """<html><body style="margin:0"><div id="barra" style="position:absolute;left:0;top:60px;width:50px;height:50px" title="Mi Jornada"
+        onmouseover="document.getElementById('tip').style.display='block'">ico</div><div id="tip" style="display:none;position:absolute;left:60px;top:60px">Mi Jornada</div>
+      <div class="pill-wrapper" style="position:absolute;left:300px;top:5px"><div class="pill"><span class="time">05:27:46</span>
+        <button id="x" style="width:30px;height:30px" onclick="window.__pulsado=1">X</button><button id="puntos" style="width:30px;height:30px">...</button></div></div>
+      </body></html>"""
+
+    async def correr():
+        from playwright.async_api import async_playwright
+        async with async_playwright() as p:
+            try:
+                nav = await p.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"no hay navegador: {e}")
+            pag = await nav.new_page(viewport={"width": 800, "height": 400})
+            await pag.set_content(html)
+            inv = await mod._inventario(pag)
+            pulsado = await pag.evaluate("window.__pulsado || 0")
+            await nav.close()
+            return inv, pulsado
+
+    inv, pulsado = asyncio.run(correr())
+    assert pulsado == 0
+    assert any(e["title"] == "Mi Jornada" for e in inv["elementos"]) and any("pill" in e["clase"] or e["tag"] == "button" for e in inv["elementos"])
+    assert any("Mi Jornada" in h["aparece"] for h in inv["hover"])
