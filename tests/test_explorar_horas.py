@@ -115,6 +115,55 @@ def test_espera_a_que_la_lista_de_marcos_deje_de_cambiar(mod, monkeypatch):
     assert 15 <= t["v"] <= 16
 
 
+def test_el_recorrido_rechaza_todo_lo_que_parezca_una_accion(mod):
+    assert mod.validar_ruta(["Reportes", "Mi Jornada"]) == ["Reportes", "Mi Jornada"]
+    assert mod.validar_ruta(["Reportes", "Mi Asistencia", "Solicitudes"]) == ["Reportes", "Mi Asistencia", "Solicitudes"]
+    for peligro in ("Marcar Entrada", "marcar salida", "Guardar", "Enviar solicitud", "Eliminar", "Finalizar jornada", "Iniciar",
+                    "Registrar", "Aprobar", "Rechazar", "Borrar", "Confirmar", "Solicitar permiso"):
+        with pytest.raises(ValueError):
+            mod.validar_ruta(["Reportes", peligro])
+    with pytest.raises(ValueError):
+        mod.validar_ruta(["  "])
+
+
+MENU_FALSO = """<html><body><nav><div id="rep">Reportes</div>
+<div id="sub" style="display:none"><a id="mj">Mi Jornada</a><a id="ma">Mi Asistencia</a></div></nav><div id="cont"></div>
+<button id="marcar">Marcar Entrada</button>
+<script>
+document.getElementById('rep').onclick = () => document.getElementById('sub').style.display = 'block';
+document.getElementById('mj').onclick = () => { document.getElementById('cont').innerHTML =
+  '<table><tr><th>Turno</th><th>Entrada</th><th>Salida</th></tr><tr><td>Horario Libre</td><td>07:00</td><td>--:--</td></tr></table>'; };
+document.getElementById('marcar').onclick = () => { window.__marcado = 1; };
+</script></body></html>"""
+
+
+def test_navega_el_menu_y_lee_la_tabla_sin_pulsar_el_boton_de_marcar(mod):
+    import asyncio
+
+    async def correr():
+        from playwright.async_api import async_playwright
+        async with async_playwright() as p:
+            try:
+                nav = await p.chromium.launch(headless=True)
+            except Exception as e:                   # sin Chromium instalado en esta máquina
+                pytest.skip(f"no hay navegador: {e}")
+            pag = await nav.new_page()
+            await pag.set_content(MENU_FALSO)
+            clics = await mod._navegar(pag, ["Reportes", "Mi Jornada"])
+            leido = await mod._leer_marcos(pag)
+            marcado = await pag.evaluate("window.__marcado || 0")
+            fallo = await mod._navegar(pag, ["Reportes", "No existe"])
+            await nav.close()
+            return clics, leido, marcado, fallo
+
+    clics, leido, marcado, fallo = asyncio.run(correr())
+    assert clics == [{"texto": "Reportes", "ok": True}, {"texto": "Mi Jornada", "ok": True}]
+    (tabla,) = leido["tablas"]
+    assert tabla["encabezados"] == ["Turno", "Entrada", "Salida"] and tabla["filas"] == [["Horario Libre", "07:00", "--:--"]]
+    assert marcado == 0                              # el botón "Marcar Entrada" de la misma página jamás se pulsó
+    assert fallo == [{"texto": "Reportes", "ok": True}, {"texto": "No existe", "ok": False}]   # se detiene en lo que no encuentra
+
+
 def test_tachar_quita_usuario_y_contrasena_de_todo_el_resultado(mod):
     r = {"url": "https://x.test/?u=ana@x.test", "horas": [{"contexto": "Hola ana@x.test clave S3cr3to-1"}], "n": 3,
          "marcos": ["https://x.test/ana@x.test"]}
