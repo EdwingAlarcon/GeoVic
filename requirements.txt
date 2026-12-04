@@ -1,5 +1,24 @@
-playwright>=1.48.0
-python-dotenv>=1.0.0
-apscheduler>=3.10.4,<4.0
-psutil>=5.9.0
-pytest>=8.0.0
+# Versiones EXACTAS: son las que corren en producción (servidor) y las que pasan los tests.
+# Una actualización de una librería no debe entrar sola a un sistema que marca asistencia real:
+# para subir una, cambia aquí la versión, corre `pytest` y despliega a propósito.
+# actualizar_servidor.bat ejecuta `pip install -r requirements.txt`: con estas versiones pip no cambia nada.
+# Requiere Python 3.10 o superior (greenlet, python-dotenv y pytest lo exigen); validado en 3.14.
+
+# --- Directas ---
+playwright==1.60.0
+python-dotenv==1.2.2
+apscheduler==3.11.2        # nunca 4.x: API incompatible (el programador usa BlockingScheduler de la 3.x)
+psutil==7.2.2
+pytest==9.0.3
+
+# --- Transitivas (fijadas también, para que dos instalaciones den exactamente lo mismo) ---
+greenlet==3.5.1            # playwright
+pyee==13.0.1               # playwright
+typing_extensions==4.15.0  # pyee
+tzlocal==5.3.1             # apscheduler
+tzdata==2026.2             # tzlocal / zonas horarias en Windows
+iniconfig==2.3.0           # pytest
+packaging==26.2            # pytest
+pluggy==1.6.0              # pytest
+Pygments==2.20.0           # pytest
+colorama==0.4.6; sys_platform == "win32"   # pytest

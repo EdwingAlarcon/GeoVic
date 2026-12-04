@@ -50,12 +50,12 @@ fi
 PYTHON_VERSION=$(python3 --version 2>&1 | awk '{print $2}')
 echo -e "${GREEN}   ✅ Python $PYTHON_VERSION detectado${NC}"
 
-# Verificar versión mínima (3.8+)
+# Verificar versión mínima (3.10+: lo exigen las librerías fijadas en requirements.txt)
 PYTHON_MAJOR=$(echo $PYTHON_VERSION | cut -d. -f1)
 PYTHON_MINOR=$(echo $PYTHON_VERSION | cut -d. -f2)
 
-if [ "$PYTHON_MAJOR" -lt 3 ] || ([ "$PYTHON_MAJOR" -eq 3 ] && [ "$PYTHON_MINOR" -lt 8 ]); then
-    echo -e "${YELLOW}   ⚠️  ADVERTENCIA: Se recomienda Python 3.8 o superior${NC}"
+if [ "$PYTHON_MAJOR" -lt 3 ] || ([ "$PYTHON_MAJOR" -eq 3 ] && [ "$PYTHON_MINOR" -lt 10 ]); then
+    echo -e "${YELLOW}   ⚠️  ADVERTENCIA: Se recomienda Python 3.10 o superior${NC}"
     echo -e "${YELLOW}   ℹ️  Tiene: $PYTHON_VERSION${NC}"
     echo -e "${YELLOW}   ℹ️  Continuando de todos modos...${NC}"
     sleep 2

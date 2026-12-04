@@ -29,7 +29,7 @@ if errorlevel 1 (
     echo 💡 SOLUCIÓN:
     echo ════════════════════════════════════════════════════════════════
     echo.
-    echo 1. Descargue Python 3.8 o superior desde:
+    echo 1. Descargue Python 3.10 o superior desde:
     echo    https://www.python.org/downloads/
     echo.
     echo 2. Durante la instalación, ASEGÚRESE de marcar:
@@ -50,11 +50,11 @@ for /f "tokens=2" %%i in ('python --version 2^>^&1') do set PYTHON_VERSION=%%i
 echo    ✅ Python %PYTHON_VERSION% detectado
 echo.
 
-:: Verificar que la versión sea adecuada (3.8+)
-python -c "import sys; exit(0 if sys.version_info >= (3, 8) else 1)" 2>nul
+:: Verificar que la versión sea adecuada (3.10+: lo exigen las librerías fijadas en requirements.txt)
+python -c "import sys; exit(0 if sys.version_info >= (3, 10) else 1)" 2>nul
 if errorlevel 1 (
     color 0E
-    echo    ⚠️  ADVERTENCIA: Se recomienda Python 3.8 o superior
+    echo    ⚠️  ADVERTENCIA: Se recomienda Python 3.10 o superior
     echo     Tiene: %PYTHON_VERSION%
     echo     Continuando de todos modos...
     echo.

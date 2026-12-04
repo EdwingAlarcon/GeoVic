@@ -75,8 +75,9 @@ def test_nunca_sirve_usuarios_ni_contrasenas(monitor_mod, empleados_json):
 def test_con_token_rechaza_sin_el_y_acepta_con_el(monitor_mod, empleados_json):
     srv = _servidor(monitor_mod, empleados_json, token="clave-larga")
     try:
-        assert _get(srv, "/")[0] == 401
-        assert _get(srv, "/api/estado")[0] == 401
+        estado, pagina = _get(srv, "/")                     # la página base es solo estructura: sin datos, sin token
+        assert estado == 200 and "Ana" not in pagina and "Luis" not in pagina
+        assert _get(srv, "/api/estado")[0] == 401           # los datos sí lo exigen
         assert _get(srv, "/api/estado?t=equivocado")[0] == 401
         assert _get(srv, "/api/estado?t=clave-larga")[0] == 200
         assert _get(srv, "/api/estado", {"X-Token": "clave-larga"})[0] == 200
@@ -384,7 +385,7 @@ def test_ninguna_respuesta_se_puede_incrustar_en_otra_pagina(monitor_mod, emplea
     """Los botones del monitor detienen el programador: una página ajena no debe poder ponerlo en un iframe."""
     srv = _servidor(monitor_mod, empleados_json, token="clave-larga-de-prueba")
     try:
-        casos = [("/", None, 401),                                  # 401 sin token
+        casos = [("/api/estado", None, 401),                        # 401 sin token
                  ("/?t=clave-larga-de-prueba", None, 200),          # la página
                  ("/api/estado?t=clave-larga-de-prueba", None, 200),  # JSON
                  ("/api/estado?t=clave-larga-de-prueba", {"Host": "malo.example"}, 200)]
@@ -442,6 +443,65 @@ def test_cada_animacion_nueva_se_apaga_con_reducir_movimiento(monitor_mod):
     for clase in (".cambio-mal", ".cambio-neutro", "ul.act li.nuevo", ".estado.nivelcambio", ".bar i"):
         assert clase in bloque
     assert "const REDUCIR = matchMedia(" in pagina       # el JS también lo respeta (contadores y barras)
+
+
+# --- Content-Security-Policy y token fuera de la URL ---------------------------
+
+def _pagina_y_csp(srv):
+    c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=30)
+    c.request("GET", "/")
+    r = c.getresponse()
+    return r.read().decode("utf-8"), r.getheader("Content-Security-Policy")
+
+
+def test_la_pagina_lleva_una_csp_con_un_nonce_distinto_en_cada_respuesta(monitor_mod, empleados_json):
+    import re
+    srv = _servidor(monitor_mod, empleados_json)
+    try:
+        (html1, csp1), (html2, csp2) = _pagina_y_csp(srv), _pagina_y_csp(srv)
+    finally:
+        srv.shutdown()
+    n1, n2 = (re.search(r"script-src 'nonce-([^']+)'", c).group(1) for c in (csp1, csp2))
+    assert n1 != n2 and len(n1) >= 16
+    for html, nonce, csp in ((html1, n1, csp1), (html2, n2, csp2)):
+        assert html.count(f'nonce="{nonce}"') == 2                 # el único <script> y el único <style>
+        assert "<script>" not in html and "<style>" not in html     # ninguno quedó sin nonce
+        assert f"style-src 'nonce-{nonce}'" in csp
+        assert "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]   # el script NO admite en línea sin nonce
+        for directiva in ("default-src 'none'", "connect-src 'self'", "img-src data:", "frame-ancestors 'none'",
+                          "base-uri 'none'", "form-action 'none'"):
+            assert directiva in csp
+
+
+def test_las_respuestas_que_no_son_la_pagina_no_cargan_nada(monitor_mod, empleados_json):
+    srv = _servidor(monitor_mod, empleados_json)
+    try:
+        for camino, extra in (("/api/estado", None), ("/api/estado", {"Host": "malo.example"}), ("/no-existe", None)):
+            _, h = _cabeceras(srv, camino, extra)
+            assert h["content-security-policy"] == monitor_mod.CSP_BASE, camino
+            assert "nonce" not in h["content-security-policy"]
+    finally:
+        srv.shutdown()
+
+
+def test_el_token_no_viaja_en_la_url_de_las_llamadas_de_la_pagina(monitor_mod):
+    """Pasa de la URL a la cabecera X-Token: no queda en el historial, ni en la barra de direcciones, ni en las
+    URL de las peticiones que muestra el navegador (se copiaban junto con las cabeceras al reportar algo)."""
+    pagina = monitor_mod.PAGINA
+    assert "encodeURIComponent(T)" not in pagina and '"?t=" +' not in pagina and '"&t=" +' not in pagina
+    assert '"X-Token"' in pagina and "history.replaceState" in pagina and "sessionStorage" in pagina
+
+
+def test_con_token_la_cabecera_x_token_basta_para_la_api_y_la_url_sigue_valiendo(monitor_mod, empleados_json):
+    srv = _servidor(monitor_mod, empleados_json, token="clave-larga-de-prueba")
+    try:
+        assert _get(srv, "/api/estado", {"X-Token": "clave-larga-de-prueba"})[0] == 200
+        assert _get(srv, "/api/control", {"X-Token": "clave-larga-de-prueba"})[0] == 200
+        assert _get(srv, "/api/log?f=programador&n=5", {"X-Token": "clave-larga-de-prueba"})[0] == 200
+        assert _get(srv, "/api/estado", {"X-Token": "otra-clave"})[0] == 401
+        assert _get(srv, "/?t=clave-larga-de-prueba")[0] == 200     # la primera carga sigue entrando por la URL
+    finally:
+        srv.shutdown()
 
 
 # --- Token en archivo / variable de entorno ----------------------------------
