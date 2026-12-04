@@ -16,7 +16,8 @@ el programador: otra cuenta con sesión en el servidor necesita además la clave
 porque la línea de comandos de un proceso la pueden leer otras cuentas.
 
 Lee archivos (registros, bitácora, latido, alertas) y no abre el portal ni envía usuarios o
-contraseñas (los empleados se reducen a id, nombre, activo y horario). Lo único que escribe es
+contraseñas (los empleados se reducen a id, nombre, activo y horario). Lo único que escribe son
+config/nombres.json (nombres completos editados aquí) y
 config/novedades.json (vacaciones, desactivar, retiro; sin credenciales), y solo desde este equipo.
 Las alertas son locales: banda roja, título de la pestaña y, si lo activas, un sonido en esta página.
 """
@@ -37,7 +38,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src import bitacora, control_programador, credenciales, novedades
+from src import bitacora, control_programador, credenciales, nombres, novedades
 from src import empleados as empleados_mod
 from src.control_concurrencia import desactivar_seleccion_consola
 from src import diagnostico_login as dl
@@ -113,6 +114,11 @@ def _ruta_novedades(ruta_empleados: Optional[Path]) -> Path:
     return novedades.ruta_novedades(ruta_empleados or empleados_mod.EMPLOYEES_FILE)
 
 
+def _ruta_nombres(ruta_empleados: Optional[Path]) -> Path:
+    """config/nombres.json, junto al employees.json en uso (en los tests, uno temporal)."""
+    return nombres.ruta_nombres(ruta_empleados or empleados_mod.EMPLOYEES_FILE)
+
+
 def _notas_reemplazo(todos: List[Dict], hoy) -> Dict[str, str]:
     """Texto por empleado: "reemplaza a Ana (01/12 → 05/12)" y "cubierto por Pedro (…)" mientras no termine."""
     ids = [e.get("id") for e in todos]
@@ -135,6 +141,10 @@ def leer_estado(ruta_empleados: Optional[Path] = None, ahora: Optional[datetime]
         crudos = dl.leer_empleados(ruta_empleados) if ruta_empleados else dl.leer_empleados()
     except (ValueError, OSError) as e:
         return {"error": f"No se pudo leer la lista de empleados: {e}"}
+    # Nombres completos editados desde el monitor: sustituyen al de employees.json (solo es una etiqueta).
+    mapa_nombres, error_nom = nombres.leer(_ruta_nombres(ruta_empleados))
+    originales = {e.get("id"): e.get("nombre") for e in crudos if e.get("id") in mapa_nombres}
+    crudos = nombres.aplicar(crudos, mapa_nombres)
     # Reemplazos temporales: horario de quien cubren + ausencias deducidas (fuera de periodo / cubierto)
     empleados = _sin_credenciales(empleados_mod.resolver_reemplazos(crudos))
     hoy = ahora.date()
@@ -152,6 +162,11 @@ def leer_estado(ruta_empleados: Optional[Path] = None, ahora: Optional[datetime]
     for fila in estado.get("empleados", []):
         fila["novedades"] = novedades.vigentes_o_futuras(lista_nov, fila.get("id"), hoy)
         fila["reemplazo"] = notas.get(fila.get("id"))
+        fila["nombre_original"] = originales.get(fila.get("id"))   # solo si su nombre fue editado aquí
+    if error_nom:
+        estado["mensajes"].append({"nivel": "aviso", "texto": f"{error_nom}. No se pueden editar nombres hasta corregirlo."})
+        if estado.get("nivel") == "ok":
+            estado["nivel"] = "aviso"
     for emp_mal, motivo in empleados_mod.reemplazos_invalidos(crudos):
         estado["mensajes"].append({"nivel": "aviso", "texto": f"{emp_mal.get('nombre')}: reemplazo mal configurado "
                                                                f"en employees.json ({motivo}); no se le marca"})
@@ -208,7 +223,7 @@ def leer_log(nombre: str, cuantas: int = 150, ruta_empleados: Optional[Path] = N
 # --- Control del programador (única parte que actúa; nunca toca el portal) ----------
 
 RAIZ = Path(__file__).resolve().parent.parent
-ACCIONES = ("iniciar", "detener", "reiniciar", "marcar_pendientes", "novedad")
+ACCIONES = ("iniciar", "detener", "reiniciar", "marcar_pendientes", "novedad", "nombre")
 _LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _HOSTS_LOCALES = ("127.0.0.1", "localhost", "::1")
 _TOKEN_MIN = 16          # un token más corto se rechaza: se adivina o se fuerza con facilidad
@@ -424,6 +439,37 @@ class Manejador(BaseHTTPRequestHandler):
                  "cerrada": f"{emp['nombre']} vuelve a marcar desde hoy ({afectada.get('motivo')} cerrada ayer)."}[como]
         return self._json(200, {"ok": True, "mensaje": texto + " No hace falta reiniciar."})
 
+    def _nombre(self, datos: Dict, estado: Dict) -> None:
+        """Edita o restablece el nombre completo de un empleado en config/nombres.json.
+
+        Nunca toca employees.json (credenciales). Es solo una etiqueta: no cambia nada de lo que se marca.
+        """
+        ruta = _ruta_nombres(self.server.ruta_empleados)
+        filas = {f.get("id"): f for f in estado.get("empleados", [])}
+        emp_id, op = datos.get("emp_id"), datos.get("op")
+        actual = (filas.get(emp_id) or {}).get("nombre")
+        try:
+            if op == "guardar":
+                anterior, nuevo = nombres.guardar(ruta, emp_id, datos.get("nombre"), list(filas))
+                texto = f"Nombre guardado: {actual} → {nuevo}."
+            elif op == "restablecer":
+                if emp_id not in filas:
+                    raise nombres.NombreInvalido("Ese empleado ya no existe en la lista.")
+                anterior = nombres.restablecer(ruta, emp_id)
+                nuevo = (filas[emp_id].get("nombre_original") or "").strip()
+                texto = "Nombre restablecido al de employees.json."
+            else:
+                return self._json(400, {"ok": False, "mensaje": "Operación desconocida."})
+        except nombres.NombreInvalido as e:
+            return self._json(400, {"ok": False, "mensaje": str(e)})
+        except OSError as e:
+            bitacora.registrar("control", accion="nombre", ok=False, error=str(e))
+            return self._json(500, {"ok": False, "mensaje": f"No se pudo guardar: {e}"})
+        bitacora.registrar("nombre", {"id": emp_id, "nombre": nuevo or actual}, operacion=op, anterior=actual)
+        self.server.invalidar_estado()
+        return self._json(200, {"ok": True, "mensaje": texto + " Se ve ya en el monitor; el programador lo usa en sus "
+                                                           "logs desde su próximo reinicio (no hace falta reiniciar)."})
+
     def do_POST(self):
         """Única ruta que actúa: /api/accion. Solo desde este equipo, con token si lo hay, con cabecera
         propia (un formulario de otra web no puede enviarla) y sin reiniciar a mitad de un marcaje."""
@@ -464,6 +510,8 @@ class Manejador(BaseHTTPRequestHandler):
                 return self._marcar_pendientes(estado)
             if accion == "novedad":
                 return self._novedad(datos, estado, forzar)
+            if accion == "nombre":
+                return self._nombre(datos, estado)
             bloqueo = None if accion == "iniciar" else estado_monitor.bloqueo_por_marcaje(estado, datetime.now())
             if bloqueo and not forzar:
                 return self._json(409, {"ok": False, "bloqueado": bloqueo,
@@ -692,6 +740,14 @@ dialog input[type=date],dialog input[type=text]{font:inherit;font-size:14px;padd
  <div class="small error" id="nov-msg" role="alert"></div>
  <div class="pie"><button type="button" id="nov-cancelar">Cancelar</button><button type="submit" class="pri" id="nov-guardar">Guardar</button></div>
 </form></dialog>
+<dialog id="nom" aria-labelledby="nom-tit"><form method="dialog" id="nom-form">
+ <h3 id="nom-tit">Editar nombre</h3>
+ <div class="small" id="nom-id"></div>
+ <div class="campos"><label style="grid-column:1/-1">Nombre completo<input type="text" id="nom-texto" maxlength="80" autocomplete="off" required></label></div>
+ <div class="small">Es solo la etiqueta que se ve en el monitor y en los logs. No cambia el usuario, la contraseña ni lo que se marca. Se guarda en config/nombres.json (sin contraseñas) y no hace falta reiniciar.</div>
+ <div class="small error" id="nom-msg" role="alert"></div>
+ <div class="pie"><button type="button" id="nom-cancelar">Cancelar</button><button type="button" id="nom-restablecer" hidden>Restablecer</button><button type="submit" class="pri" id="nom-guardar">Guardar</button></div>
+</form></dialog>
 <script>
 const Q = new URLSearchParams(location.search), T = Q.get("t");
 const URL_API = "/api/estado" + (T ? "?t=" + encodeURIComponent(T) : "");
@@ -771,7 +827,7 @@ function pintar(d){
   const tb = document.getElementById("filas"); tb.replaceChildren();
   filas.forEach(f => {
     const tr = el("tr", f.entrada && (f.entrada.estado==="vencida"||f.entrada.estado==="no_confirmada") ? "f-crit" : "");
-    const t1 = el("td"); t1.append(el("b","",f.nombre)); t1.append(el("div","small", f.dia === "desactivado" ? "desactivado (employees.json)" : f.dia));
+    const t1 = el("td"); t1.append(el("b","",f.nombre)); t1.append(el("div","small", (f.id ? f.id + " · " : "") + (f.dia === "desactivado" ? "desactivado (employees.json)" : f.dia)));
     const hoy = String(d.ahora).slice(0,10);
     if (f.reemplazo) t1.append(con(el("div","nov"), el("span","b rem", f.reemplazo)));
     (f.novedades || []).forEach(n => {
@@ -779,7 +835,12 @@ function pintar(d){
       if (puedeEditar) { const b = el("button","mini", n.desde < hoy ? "Reactivar" : "Quitar"); b.type = "button"; b.onclick = () => terminarNov(f, n, hoy); fila.append(b); }
       t1.append(fila);
     });
-    if (puedeEditar && f.dia !== "desactivado") { const b = el("button","mini","+ Novedad"); b.type = "button"; b.onclick = () => abrirNov(f); t1.append(con(el("div","nov"), b)); }
+    if (puedeEditar) {
+      const acc = el("div","nov");
+      if (f.dia !== "desactivado") { const b = el("button","mini","+ Novedad"); b.type = "button"; b.onclick = () => abrirNov(f); acc.append(b); }
+      const bn = el("button","mini","Editar nombre"); bn.type = "button"; bn.onclick = () => abrirNom(f); acc.append(bn);
+      t1.append(acc);
+    }
     const clave = f.id || f.nombre;
     tr.append(t1, celda(f.entrada, clave + ":entrada"), celda(f.salida, clave + ":salida"));
     const tl = el("td");
@@ -823,7 +884,35 @@ document.getElementById("b-marcar").onclick = () => {
   if (confirm("Se intentará marcar:\n\n" + lista + "\n\nSolo se hace clic si el portal ofrece ese botón (si ya está marcado, no se duplica).\n¿Continuar?")) accion("marcar_pendientes", false);
 };
 // --- Novedades: vacaciones, desactivar, retiro (solo desde este equipo, igual que los botones) ---
-let puedeEditar = false, empNov = null;
+let puedeEditar = false, empNov = null, empNom = null;
+async function enviarNom(cuerpo){
+  const r = await fetch("/api/accion" + (T ? "?t=" + encodeURIComponent(T) : ""), {method:"POST",
+    headers:{"Content-Type":"application/json","X-GeoVic-Accion":"1"}, body: JSON.stringify({accion:"nombre", ...cuerpo})});
+  return r.json();
+}
+function abrirNom(f){
+  empNom = f;
+  document.getElementById("nom-tit").textContent = "Editar nombre · " + f.id;
+  document.getElementById("nom-id").textContent = f.nombre_original ? "Nombre en employees.json: " + f.nombre_original : "";
+  document.getElementById("nom-texto").value = f.nombre || "";
+  document.getElementById("nom-msg").textContent = "";
+  document.getElementById("nom-restablecer").hidden = !f.nombre_original;
+  document.getElementById("nom").showModal();
+  const t = document.getElementById("nom-texto"); t.focus(); t.select();
+}
+document.getElementById("nom-cancelar").onclick = () => document.getElementById("nom").close();
+async function guardarNom(cuerpo){
+  const msg = document.getElementById("nom-msg"), botones = document.querySelectorAll("#nom-form button");
+  botones.forEach(b => b.disabled = true); msg.textContent = "Guardando…";
+  try {
+    const d = await enviarNom(cuerpo);
+    if (d.ok) { document.getElementById("nom").close(); document.getElementById("ctlmsg").textContent = d.mensaje; ciclo(); }
+    else msg.textContent = d.mensaje;
+  } catch(e){ msg.textContent = "No se pudo contactar con el monitor."; }
+  botones.forEach(b => b.disabled = false);
+}
+document.getElementById("nom-form").onsubmit = ev => { ev.preventDefault(); guardarNom({op:"guardar", emp_id:empNom.id, nombre:document.getElementById("nom-texto").value}); };
+document.getElementById("nom-restablecer").onclick = () => { if (confirm("Volver al nombre de employees.json (" + empNom.nombre_original + ")?")) guardarNom({op:"restablecer", emp_id:empNom.id}); };
 const fecha = s => s ? s.slice(8,10) + "/" + s.slice(5,7) + "/" + s.slice(0,4) : "";
 function textoNov(n){
   if (n.tipo === "retiro") return "retiro: no marca desde " + fecha(n.desde);

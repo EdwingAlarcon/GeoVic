@@ -14,4 +14,5 @@ src\logs
 Thumbs.db
 desktop.ini
 novedades.json
+nombres.json
 monitor_token.txt
