@@ -115,6 +115,53 @@ def test_espera_a_que_la_lista_de_marcos_deje_de_cambiar(mod, monkeypatch):
     assert 15 <= t["v"] <= 16
 
 
+def test_encuentra_horas_dentro_de_shadow_dom_y_en_valores_de_campos(mod):
+    """El temporizador del portal (tiempo desde la entrada, con segundos) no sale en innerText: puede estar en shadow DOM o en un campo."""
+    p, nav = _navegador()
+    try:
+        pag = nav.new_page()
+        pag.set_content("""<html><body><div id="host"></div><input id="campo" value="04:16:42"><span title="Entrada 08:01:12">x</span>
+            <script>
+              const s = document.getElementById('host').attachShadow({mode: 'open'});
+              s.innerHTML = '<div class="gv-timer">05:09:22</div>';
+              document.getElementById('campo').value = '04:16:42';
+            </script></body></html>""")
+        horas = pag.evaluate(mod.JS_HORAS)
+    finally:
+        nav.close(); p.stop()
+    por_texto = {h["texto"]: h for h in horas}
+    assert por_texto["05:09:22"]["fuente"] == "texto" and "div.gv-timer" in por_texto["05:09:22"]["ruta"]    # dentro del shadow DOM
+    assert por_texto["04:16:42"]["fuente"].startswith(("atributo:value", "propiedad:value"))
+    assert por_texto["Entrada 08:01:12"]["fuente"] == "atributo:title"
+
+
+def test_un_menu_plegado_se_despliega_con_el_raton_y_se_pulsa(mod):
+    import asyncio
+    html = """<html><body><div id="barra" style="width:60px"><span id="rep">Reportes</span>
+      <ul id="sub" style="display:none"><li id="mj">Mi Jornada</li></ul></div><div id="res"></div>
+      <script>
+        document.getElementById('barra').onmouseover = () => document.getElementById('sub').style.display = 'block';
+        document.getElementById('mj').onclick = () => { document.getElementById('res').textContent = 'JORNADA ABIERTA'; };
+      </script></body></html>"""
+
+    async def correr():
+        from playwright.async_api import async_playwright
+        async with async_playwright() as p:
+            try:
+                nav = await p.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"no hay navegador: {e}")
+            pag = await nav.new_page()
+            await pag.set_content(html)
+            clics = await mod._navegar(pag, ["Reportes", "Mi Jornada"])     # "Mi Jornada" no es visible hasta pasar el ratón
+            res = await pag.inner_text("#res")
+            await nav.close()
+            return clics, res
+
+    clics, res = asyncio.run(correr())
+    assert [c["ok"] for c in clics] == [True, True] and res == "JORNADA ABIERTA"
+
+
 def test_el_recorrido_rechaza_todo_lo_que_parezca_una_accion(mod):
     assert mod.validar_ruta(["Reportes", "Mi Jornada"]) == ["Reportes", "Mi Jornada"]
     assert mod.validar_ruta(["Reportes", "Mi Asistencia", "Solicitudes"]) == ["Reportes", "Mi Asistencia", "Solicitudes"]

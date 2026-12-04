@@ -35,22 +35,37 @@ LOGS = Path(__file__).parent.parent / "src" / "logs"
 
 # Recorre los textos de la página y devuelve los que contienen algo con forma de hora, sin tocar nada.
 JS_HORAS = r"""() => {
-  const forma = /\b([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?\b/;
-  const salida = [], recorrido = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
-  let nodo;
-  while ((nodo = recorrido.nextNode()) && salida.length < 80) {
-    const texto = (nodo.nodeValue || "").trim();
-    if (!texto || !forma.test(texto)) continue;
-    const e = nodo.parentElement; if (!e) continue;
+  // Busca horas en los textos, en valores/atributos de campos y DENTRO de shadow DOM (innerText no los atraviesa).
+  const forma = /\b([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?\b/, salida = [];
+  const agregar = (e, texto, fuente) => {
     const ruta = []; let x = e;
-    for (let i = 0; i < 4 && x && x.tagName; i++, x = x.parentElement) {
+    for (let i = 0; i < 4 && x && x.tagName; i++, x = x.parentElement || (x.getRootNode && x.getRootNode().host)) {
       const clases = typeof x.className === "string" && x.className.trim() ? "." + x.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
       ruta.push(x.tagName.toLowerCase() + (x.id ? "#" + x.id : "") + clases);
     }
-    const contexto = ((e.parentElement ? e.parentElement.innerText : e.innerText) || "").trim().replace(/\s+/g, " ").slice(0, 160);
-    salida.push({texto: texto.slice(0, 120), visible: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length),
+    const padre = e.parentElement || e;
+    const contexto = ((padre.innerText || padre.textContent) || "").trim().replace(/\s+/g, " ").slice(0, 160);
+    salida.push({texto: texto.slice(0, 120), fuente: fuente, visible: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length),
                  ruta: ruta.reverse().join(" > "), contexto: contexto});
-  }
+  };
+  const visitar = raiz => {
+    const recorrido = document.createTreeWalker(raiz, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = recorrido.nextNode()) && salida.length < 80) {
+      if (n.nodeType === 3) {
+        const t = (n.nodeValue || "").trim();
+        if (t && forma.test(t) && n.parentElement) agregar(n.parentElement, t, "texto");
+        continue;
+      }
+      for (const a of ["value", "title", "aria-label", "placeholder", "data-time", "data-hora"]) {
+        const v = n.getAttribute && n.getAttribute(a);
+        if (v && forma.test(v)) agregar(n, v, "atributo:" + a);
+      }
+      if (typeof n.value === "string" && n.value && forma.test(n.value) && !(n.getAttribute && n.getAttribute("value") === n.value)) agregar(n, n.value, "propiedad:value");
+      if (n.shadowRoot) visitar(n.shadowRoot);
+    }
+  };
+  visitar(document.body || document);
   return salida;
 }"""
 
@@ -92,7 +107,11 @@ def validar_ruta(ruta):
 
 
 async def _clic_por_texto(page, texto: str) -> bool:
-    """Pulsa el primer elemento visible con exactamente ese texto, en la página o en cualquier iframe."""
+    """Pulsa el primer elemento visible con exactamente ese texto, en la página o en cualquier iframe.
+
+    Si ninguno está visible (p. ej. un menú lateral plegado cuyas opciones solo salen al pasar el ratón), pasa el ratón por
+    encima del primer candidato para desplegarlo y lo pulsa. Solo navegación: el texto ya pasó por validar_ruta."""
+    ocultos = []
     for marco in page.frames:
         try:
             candidatos = marco.get_by_text(texto, exact=True)
@@ -100,6 +119,18 @@ async def _clic_por_texto(page, texto: str) -> bool:
                 if await candidatos.nth(i).is_visible():
                     await candidatos.nth(i).click(timeout=5000)
                     return True
+                ocultos.append(candidatos.nth(i))
+        except Exception:
+            continue
+    for candidato in ocultos:                      # menú plegado: desplegar con el ratón y volver a intentar; último recurso, forzar
+        try:
+            await candidato.hover(timeout=1500, force=True)
+            await page.wait_for_timeout(400)
+            if await candidato.is_visible():
+                await candidato.click(timeout=3000)
+            else:
+                await candidato.click(timeout=3000, force=True)
+            return True
         except Exception:
             continue
     return False
