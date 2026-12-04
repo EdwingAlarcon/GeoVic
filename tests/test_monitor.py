@@ -641,3 +641,18 @@ def test_con_el_token_del_archivo_en_local_las_acciones_exigen_la_clave(monitor_
         assert _get(srv, "/api/estado?t=" + token)[0] == 200
     finally:
         srv.shutdown()
+
+
+def test_el_monitor_avisa_si_el_portal_no_tiene_una_marca_que_hicimos(monitor_mod, empleados_json, tmp_path):
+    from datetime import timedelta
+    from src import conciliacion
+    hoy = datetime.now().date()
+    ayer = (hoy - timedelta(days=1)).isoformat()
+    (tmp_path / "registro_e1.json").write_text(json.dumps({ayer: {"ENTRADA SEMANA (L-V)": {
+        "ejecutado": True, "hora": f"{ayer}T08:01:12.5", "origen": "programador"}}}), encoding="utf-8")
+    assert not [m for m in monitor_mod.leer_estado(empleados_json)["mensajes"] if "portal" in m["texto"]]   # sin lectura del portal: sin aviso
+    conciliacion.guardar(tmp_path, "e1", {ayer: {"entrada": None, "salida": None}})
+    textos = [m["texto"] for m in monitor_mod.leer_estado(empleados_json)["mensajes"] if "portal" in m["texto"]]
+    assert textos == [f"Ana: {ayer} entrada: programador 08:01:12, el portal no tiene la marca"]
+    conciliacion.guardar(tmp_path, "e1", {ayer: {"entrada": "08:01", "salida": None}})                       # el portal ya coincide
+    assert not [m for m in monitor_mod.leer_estado(empleados_json)["mensajes"] if "portal" in m["texto"]]
