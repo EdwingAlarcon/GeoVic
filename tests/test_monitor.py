@@ -429,18 +429,18 @@ def test_el_id_del_empleado_viaja_en_el_estado_y_se_muestra_en_la_tabla(monitor_
 
 
 def test_el_selector_usa_el_color_de_texto_de_su_fondo(monitor_mod):
-    """El <select> tiene el fondo de los botones (gris oscuro en ambos temas): su texto debe ser el de los botones.
-    Con el color de texto normal quedaba casi negro sobre gris oscuro en el tema claro y no se leía."""
+    """El <select> debe fijar fondo Y color de texto a la vez, de la misma pareja de variables (ambas se adaptan al tema).
+    Antes quedaba casi negro sobre gris oscuro en el tema claro y no se leía: nunca un color sin el fondo que le toca."""
     import re
     regla = re.search(r"\nselect\{([^}]*)\}", monitor_mod.PAGINA).group(1)
-    assert "background:var(--bbg)" in regla and "color:var(--btx)" in regla
-    assert "color:var(--tx)" not in regla
+    assert "background:var(--field)" in regla and "color:var(--tx)" in regla
+    assert "select option{background:var(--field-solid);color:var(--tx)}" in monitor_mod.PAGINA   # la lista desplegable también
 
 
 def test_cada_animacion_nueva_se_apaga_con_reducir_movimiento(monitor_mod):
     pagina = monitor_mod.PAGINA
     bloque = pagina.split("@media (prefers-reduced-motion:reduce){.cambio-ok", 1)[1].split("}}", 1)[0]
-    for clase in (".cambio-mal", ".cambio-neutro", "ul.act li.nuevo", ".estado.nivelcambio", ".bar i"):
+    for clase in (".cambio-mal", ".cambio-neutro", "ul.act li.nuevo", ".estado.nivelcambio", ".donut .arco"):
         assert clase in bloque
     assert "const REDUCIR = matchMedia(" in pagina       # el JS también lo respeta (contadores y barras)
 
