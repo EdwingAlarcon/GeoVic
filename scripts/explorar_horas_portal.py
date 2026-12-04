@@ -160,6 +160,47 @@ def validar_ruta(ruta):
     return list(ruta)
 
 
+JS_DONDE = r"""(texto) => {
+  const out = [];
+  for (const e of document.querySelectorAll('body *')) {
+    if (e.children.length > 0 && !(e.innerText || '').trim().startsWith(texto)) continue;
+    if ((e.innerText || e.textContent || '').trim().replace(/\s+/g, ' ') !== texto) continue;
+    const b = e.getBoundingClientRect(), cs = getComputedStyle(e);
+    const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+    const alto = document.elementFromPoint(cx, cy);
+    out.push({tag: e.tagName.toLowerCase(), clase: (e.getAttribute('class') || '').toString().slice(0, 60), x: Math.round(b.x), y: Math.round(b.y),
+              w: Math.round(b.width), h: Math.round(b.height), display: cs.display, visibility: cs.visibility, opacity: cs.opacity,
+              cx: cx, cy: cy, tapado: !(alto && (alto === e || e.contains(alto)))});
+  }
+  return out;
+}"""
+
+
+async def _clic_con_raton(page, marco, texto: str) -> bool:
+    """Con el submenú ya desplegado por el hover: localiza el elemento con ese texto exacto, comprueba que está a la vista y que
+    nada lo tapa (elementFromPoint) y lo pulsa moviendo el ratón hasta allí poco a poco, para que el menú no se cierre por el camino."""
+    for d in await marco.evaluate(JS_DONDE, texto):
+        if d["w"] <= 0 or d["h"] <= 0 or d["visibility"] == "hidden" or d["display"] == "none" or d["tapado"]:
+            continue
+        caja = await (await marco.frame_element()).bounding_box() if marco != page.main_frame else {"x": 0, "y": 0}
+        await page.mouse.move(caja["x"] + d["cx"], caja["y"] + d["cy"], steps=12)
+        await page.mouse.click(caja["x"] + d["cx"], caja["y"] + d["cy"])
+        return True
+    return False
+
+
+async def _diagnostico_texto(page, texto: str) -> list:
+    """Si no se encontró el texto: dónde está en el DOM y por qué no se pudo pulsar (solo lectura)."""
+    salida = []
+    for marco in page.frames:
+        try:
+            for d in await marco.evaluate(JS_DONDE, texto):
+                salida.append({"marco": marco.url, **d})
+        except Exception:
+            continue
+    return salida
+
+
 async def _clic_por_texto(page, texto: str) -> bool:
     """Pulsa el primer elemento visible con exactamente ese texto, en la página o en cualquier iframe.
 
@@ -178,17 +219,17 @@ async def _clic_por_texto(page, texto: str) -> bool:
             continue
     for marco in page.frames:                      # barra lateral: el submenú (p. ej. Mi Jornada) sale al pasar el ratón por sus iconos
         try:
-            iconos = marco.locator("ul.nav a.nav-link")
-            for i in range(await iconos.count()):
-                await iconos.nth(i).hover(timeout=1500)
-                await page.wait_for_timeout(500)
-                candidatos = marco.get_by_text(texto, exact=True)
-                for j in range(await candidatos.count()):
-                    if await candidatos.nth(j).is_visible():
-                        await candidatos.nth(j).click(timeout=3000)
-                        return True
+            n_iconos = await marco.locator("ul.nav a.nav-link").count()
         except Exception:
             continue
+        for i in range(n_iconos):
+            try:
+                await marco.locator("ul.nav a.nav-link").nth(i).hover(timeout=2000)
+                await page.wait_for_timeout(600)
+                if await _clic_con_raton(page, marco, texto):
+                    return True
+            except Exception:
+                continue
     for candidato in ocultos:                      # menú plegado: desplegar con el ratón y volver a intentar; último recurso, forzar
         try:
             await candidato.hover(timeout=1500, force=True)
@@ -210,6 +251,7 @@ async def _navegar(page, ruta) -> list:
         ok = await _clic_por_texto(page, texto)
         clics.append({"texto": texto, "ok": ok})
         if not ok:
+            clics[-1]["diagnostico"] = await _diagnostico_texto(page, texto)
             break
         await page.wait_for_timeout(1500)
     return clics

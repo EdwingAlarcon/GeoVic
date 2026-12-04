@@ -208,7 +208,7 @@ def test_navega_el_menu_y_lee_la_tabla_sin_pulsar_el_boton_de_marcar(mod):
     (tabla,) = leido["tablas"]
     assert tabla["encabezados"] == ["Turno", "Entrada", "Salida"] and tabla["filas"] == [["Horario Libre", "07:00", "--:--"]]
     assert marcado == 0                              # el botón "Marcar Entrada" de la misma página jamás se pulsó
-    assert fallo == [{"texto": "Reportes", "ok": True}, {"texto": "No existe", "ok": False}]   # se detiene en lo que no encuentra
+    assert fallo == [{"texto": "Reportes", "ok": True}, {"texto": "No existe", "ok": False, "diagnostico": []}]   # se detiene en lo que no encuentra
 
 
 def test_tachar_quita_usuario_y_contrasena_de_todo_el_resultado(mod):
