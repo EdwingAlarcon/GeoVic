@@ -13,7 +13,7 @@ import threading
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 VAR_ENTORNO = "GEOVICTORIA_PING_URL"
 NOMBRE_ARCHIVO = "ping_url.txt"
@@ -23,15 +23,32 @@ TICK_MAXIMO_S = 120      # el scheduler marca un tick cada 20 s
 ARRANQUE_MAXIMO_S = 900  # al arrancar revisa pendientes antes de activar el scheduler
 
 
-def leer_url(raiz: Path, entorno=None) -> Optional[str]:
+def diagnosticar(raiz: Path, entorno=None) -> Tuple[Optional[str], Optional[str]]:
+    """Devuelve (url, problema). Sin URL y sin problema = la señal está apagada a propósito (no hay archivo).
+
+    `problema` nunca contiene la URL, solo dice qué está mal: una URL mal escrita no debe apagar en silencio
+    el aviso externo.
+    """
     entorno = os.environ if entorno is None else entorno
+    origen = f"la variable {VAR_ENTORNO}"
     url = str(entorno.get(VAR_ENTORNO, "")).strip()
     if not url:
+        origen = f"config/{NOMBRE_ARCHIVO}"
         try:
             url = (Path(raiz) / "config" / NOMBRE_ARCHIVO).read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            return None, None
         except (OSError, UnicodeError):
-            return None
-    return url if url.startswith("https://") else None
+            return None, f"no se pudo leer {origen}"
+        if not url:
+            return None, f"{origen} está vacío"
+    if not url.startswith("https://"):
+        return None, f"{origen} no contiene una URL que empiece por https://"
+    return url, None
+
+
+def leer_url(raiz: Path, entorno=None) -> Optional[str]:
+    return diagnosticar(raiz, entorno)[0]
 
 
 def programador_sano(fase: str, ultimo_tick: Optional[str], inicio: str, ahora: datetime) -> bool:

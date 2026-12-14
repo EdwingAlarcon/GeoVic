@@ -213,6 +213,68 @@ def anular_registro(emp_id: str, tipo_marcaje: str, motivo: str) -> None:
         logger.error(f"[{emp_id}] Error anulando registro: {e}")
 
 
+def turno_anterior_sin_cerrar(registro: dict, hoy: str) -> Optional[str]:
+    """Fecha del último día anterior a `hoy` con una entrada ejecutada y sin su salida, o None.
+
+    Solo mira el último día que tuvo entrada: si ese quedó cerrado, no hay nada pendiente.
+    """
+    for fecha in sorted((f for f in registro if f < hoy), reverse=True):
+        marcas = registro[fecha]
+        entradas = [t for t, v in marcas.items() if t.startswith("ENTRADA") and v.get("ejecutado", True)]
+        if not entradas:
+            continue
+        for tipo in entradas:
+            salida = marcas.get("SALIDA" + tipo[len("ENTRADA"):], {})
+            if not salida.get("ejecutado", False):
+                return fecha
+        return None
+    return None
+
+
+_AVISADOS_TURNO_ABIERTO: set = set()  # (emp_id, fecha): un solo aviso por empleado y día
+
+
+def _avisar_turno_anterior_abierto(empleado: Dict, tipo_marcaje: str) -> None:
+    """Avisa cuando una entrada se toma del portal pero el último turno registrado quedó sin salida.
+
+    Si el portal ofrece "Salida" porque ayer nadie cerró el turno, "ya hay entrada hoy" es falso y la salida de
+    hoy cerraría el turno viejo. No cambia lo que se marca (bloquear dejaría sin salida a quien cerró ayer a
+    mano): deja una alerta única para que alguien lo revise a primera hora.
+    """
+    emp_id, hoy = empleado["id"], date.today().isoformat()
+    if (emp_id, hoy) in _AVISADOS_TURNO_ABIERTO:
+        return
+    abierto = turno_anterior_sin_cerrar(leer_registro(emp_id), hoy)
+    if abierto is None:
+        return
+    _AVISADOS_TURNO_ABIERTO.add((emp_id, hoy))
+    alertar_fallo(empleado["nombre"], tipo_marcaje,
+                  f"tomada del portal, pero el turno del {abierto} quedó sin salida registrada: "
+                  "puede ser un turno abierto de ayer, revísalo en el portal")
+
+
+def _guardar_desde_portal(empleado: Dict, tipo_marcaje: str, variacion_minutos: int = 0) -> None:
+    """Guarda como hecho (origen "portal") un marcaje que el portal ya refleja, avisando si la entrada es dudosa."""
+    if "ENTRADA" in tipo_marcaje:
+        try:
+            _avisar_turno_anterior_abierto(empleado, tipo_marcaje)
+        except Exception as e:  # el aviso nunca debe impedir sincronizar el registro
+            logger.warning(f"[{empleado['nombre']}] No se pudo comprobar el turno anterior: {e}")
+    guardar_registro(empleado["id"], tipo_marcaje, variacion_minutos, origen="portal")
+
+
+# Un candado por empleado: el job programado y la verificación horaria (o un reintento) no deben abrir dos
+# navegadores a la vez sobre la misma persona; si ambos vieran el botón, harían clic dos veces.
+_BLOQUEOS_EMP: Dict[str, threading.Lock] = {}
+_BLOQUEOS_GUARDA = threading.Lock()
+ESPERA_BLOQUEO_EMP_S = 180
+
+
+def _bloqueo_de(emp_id: str) -> threading.Lock:
+    with _BLOQUEOS_GUARDA:
+        return _BLOQUEOS_EMP.setdefault(emp_id, threading.Lock())
+
+
 def tiempo_desde_ultimo_marcaje(emp_id: str) -> float:
     registro = leer_registro(emp_id)
     hoy = date.today().isoformat()
@@ -401,7 +463,7 @@ def _ausente_hoy(empleado: Dict, registrar: bool = True) -> bool:
     return True
 
 
-def reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, reintento: int) -> None:
+def _reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, reintento: int) -> None:
     """Vuelve a intentar un marcaje que el portal no registró.
 
     El registro local NO manda aquí: manda el portal. run() solo hace clic si el portal ofrece el
@@ -432,14 +494,14 @@ def reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, reint
     get_cache().invalidar(f"estado_{emp_id}")
     boton = verificar_estado_emp(emp_id, empleado)
     if _portal_refleja_marcaje_completado(tipo_marcaje, boton):
-        guardar_registro(emp_id, tipo_marcaje, 0, origen="portal")
+        _guardar_desde_portal(empleado, tipo_marcaje, 0)
         logger.info(f"{tag} ℹ️ El portal ya refleja {tipo_marcaje} (botón: {boton}) — sincronizado")
         return
     if not _programar_reintento(empleado, tipo_marcaje, accion, reintento + 1):
         alertar_fallo(emp_nombre, tipo_marcaje, f"no se pudo marcar tras {reintento} reintento(s)")
 
 
-def ejecutar_marcaje_emp(
+def _ejecutar_marcaje_emp(
     empleado: Dict,
     tipo_marcaje: str,
     variacion_minutos: int = 0,
@@ -519,7 +581,7 @@ def ejecutar_marcaje_emp(
             get_cache().invalidar(f"estado_{emp_id}")
             boton = verificar_estado_emp(emp_id, empleado)
             if _portal_refleja_marcaje_completado(tipo_marcaje, boton):
-                guardar_registro(emp_id, tipo_marcaje, variacion_minutos, origen="portal")
+                _guardar_desde_portal(empleado, tipo_marcaje, variacion_minutos)
                 logger.info(
                     f"{tag} ℹ️ Marcaje ya reflejado en portal (botón: {boton}) — "
                     f"sincronizado como '{tipo_marcaje}'"
@@ -541,6 +603,43 @@ def ejecutar_marcaje_emp(
         return None
     finally:
         logger.info("=" * 80)
+
+
+def ejecutar_marcaje_emp(
+    empleado: Dict,
+    tipo_marcaje: str,
+    variacion_minutos: int = 0,
+    validar_horario: bool = True,
+) -> Optional[str]:
+    """Marca con exclusión por empleado: si otro job está marcando a la misma persona, espera su turno.
+
+    Las validaciones (ya ejecutado hoy, cooldown, ventana) se evalúan DENTRO del candado, así que el segundo
+    job ve el registro del primero y no repite.
+    """
+    bloqueo = _bloqueo_de(empleado["id"])
+    if not bloqueo.acquire(timeout=ESPERA_BLOQUEO_EMP_S):
+        logger.warning(f"[{empleado['nombre']}] {tipo_marcaje}: otro proceso sigue marcando a esta persona tras "
+                       f"{ESPERA_BLOQUEO_EMP_S} s — se omite; la verificación horaria lo retomará")
+        return None
+    try:
+        return _ejecutar_marcaje_emp(empleado, tipo_marcaje, variacion_minutos, validar_horario)
+    finally:
+        bloqueo.release()
+
+
+def reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, reintento: int) -> None:
+    """Reintento con la misma exclusión por empleado que `ejecutar_marcaje_emp`."""
+    bloqueo = _bloqueo_de(empleado["id"])
+    if not bloqueo.acquire(timeout=ESPERA_BLOQUEO_EMP_S):
+        logger.warning(f"[{empleado['nombre']}] Reintento {reintento} de {tipo_marcaje}: otro proceso sigue "
+                       f"marcando a esta persona tras {ESPERA_BLOQUEO_EMP_S} s — se agenda de nuevo")
+        if not _programar_reintento(empleado, tipo_marcaje, accion, reintento):
+            alertar_fallo(empleado["nombre"], tipo_marcaje, f"reintento {reintento} no pudo ejecutarse")
+        return
+    try:
+        _reintentar_marcaje_emp(empleado, tipo_marcaje, accion, reintento)
+    finally:
+        bloqueo.release()
 
 
 # ---------------------------------------------------------------------------
@@ -573,7 +672,7 @@ def salida_semana_emp(empleado: Dict) -> None:
         boton = verificar_estado_emp(emp_id, empleado)
         if boton == "Salida":
             logger.info(f"[{emp_nombre}] Entrada detectada en GeoVictoria — sincronizando registro local")
-            guardar_registro(emp_id, tipo_entrada, origen="portal")
+            _guardar_desde_portal(empleado, tipo_entrada)
         else:
             logger.warning(f"[{emp_nombre}] Salida omitida — no hay entrada previa registrada")
             return
@@ -608,7 +707,7 @@ def salida_sabado_emp(empleado: Dict) -> None:
         boton = verificar_estado_emp(emp_id, empleado)
         if boton == "Salida":
             logger.info(f"[{emp_nombre}] Entrada sábado detectada en GeoVictoria — sincronizando")
-            guardar_registro(emp_id, tipo_entrada, origen="portal")
+            _guardar_desde_portal(empleado, tipo_entrada)
         else:
             logger.warning(f"[{emp_nombre}] Salida sábado omitida — no hay entrada previa")
             return
@@ -663,7 +762,7 @@ def verificar_pendientes_emp(empleado: Dict) -> None:
         boton = verificar_estado_emp(emp_id, empleado)
         if boton == "Salida":
             logger.info(f"{tag} {tipo_entrada} ya marcado manualmente — sincronizando registro")
-            guardar_registro(emp_id, tipo_entrada, origen="portal")
+            _guardar_desde_portal(empleado, tipo_entrada)
         elif hora_actual <= time(12, 0):
             logger.warning(f"{tag} PENDIENTE: {tipo_entrada} — ejecutando ahora")
             ejecutar_marcaje_emp(empleado, tipo_entrada, validar_horario=False)
@@ -676,7 +775,7 @@ def verificar_pendientes_emp(empleado: Dict) -> None:
         if not ya_se_ejecuto_hoy(emp_id, tipo_entrada):
             boton = verificar_estado_emp(emp_id, empleado)
             if boton == "Salida":
-                guardar_registro(emp_id, tipo_entrada, origen="portal")
+                _guardar_desde_portal(empleado, tipo_entrada)
             else:
                 logger.warning(f"{tag} Salida omitida — no hay entrada previa")
                 return
@@ -852,9 +951,13 @@ def _iniciar_latido() -> None:
 
 def _iniciar_senal() -> None:
     """Señal de vida externa (src/senal.py): solo si hay URL configurada."""
-    url = senal.leer_url(Path(__file__).resolve().parent.parent)
+    url, problema = senal.diagnosticar(Path(__file__).resolve().parent.parent)
     if not url:
-        logger.info("📡 Señal externa desactivada (sin config/ping_url.txt)")
+        if problema:  # hay configuración pero no sirve: sin esto la señal quedaría apagada sin que nadie lo note
+            logger.warning(f"⚠️ Señal externa DESACTIVADA: {problema}")
+            bitacora.registrar("aviso", mensaje=f"señal externa desactivada: {problema}")
+        else:
+            logger.info("📡 Señal externa desactivada (sin config/ping_url.txt)")
         return
 
     def avisar(ok: bool, error: str) -> None:
