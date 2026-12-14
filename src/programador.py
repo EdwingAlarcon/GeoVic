@@ -41,7 +41,7 @@ from src.reintentos import demora_reintento_desde_entorno, puede_reintentar, rei
 log_dir = Path(__file__).parent / "logs"
 log_dir.mkdir(exist_ok=True)
 lock_file = log_dir / "programador.lock"  # PID del programador activo (informativo)
-guard_file = log_dir / "programador.guard"  # solo POSIX: archivo bloqueado con flock; no borrar
+guard_file = log_dir / "programador.guard"  # guardia de instancia única (abierto en exclusiva / flock); no borrar
 alerta_file = log_dir / "alertas.log"
 
 # ---------------------------------------------------------------------------
@@ -915,6 +915,10 @@ def crear_lock_file() -> None:
         pid = _pid_en_lock()
         detalle = f" (PID {pid})" if pid else ""
         logger.error(f"❌ Programador ya en ejecución{detalle} — detenga esa instancia primero")
+        sys.exit(1)
+    except OSError as e:  # sin permiso sobre el archivo guardia: no es "ya hay uno", y hay que verlo en el monitor
+        logger.error(f"❌ No se pudo tomar la exclusión de instancia única: {e}")
+        bitacora.registrar("aviso", mensaje=f"no se pudo tomar la exclusión de instancia única: {e}")
         sys.exit(1)
 
     lock_file.write_text(str(os.getpid()))

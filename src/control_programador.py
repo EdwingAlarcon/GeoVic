@@ -14,12 +14,29 @@ from typing import List, Optional
 _SCRIPT = "programador.py"
 
 
-def _es_programador(p, incluir_ventanas: bool = False) -> bool:
-    """Proceso python de programador.py; con `incluir_ventanas`, también la consola `cmd /k` que lo envuelve."""
+def usuario_actual() -> Optional[str]:
+    """Usuario (en minúsculas, DOMINIO\\cuenta) del proceso actual, o None si no se puede saber."""
+    try:
+        import psutil
+
+        return (psutil.Process().username() or "").lower() or None
+    except Exception:
+        return None
+
+
+def _es_programador(p, incluir_ventanas: bool = False, usuario: Optional[str] = None) -> bool:
+    """Proceso python de programador.py; con `incluir_ventanas`, también la consola `cmd /k` que lo envuelve.
+
+    Con `usuario`, solo cuenta si el proceso es de ese usuario: el servidor lo comparten varias cuentas y otra
+    podría lanzar `python ... programador.py` de señuelo para que el monitor crea que ya hay un programador
+    (no se reiniciaría) o para que "Detener" falle al no poder cerrarlo.
+    """
     try:
         nombre = (p.info.get("name") or "").lower()
         es_candidato = nombre.startswith("python") or (incluir_ventanas and nombre in ("cmd", "cmd.exe"))
-        return es_candidato and any(_SCRIPT in (parte or "") for parte in (p.info.get("cmdline") or []))
+        if not es_candidato or not any(_SCRIPT in (parte or "") for parte in (p.info.get("cmdline") or [])):
+            return False
+        return usuario is None or (p.info.get("username") or "").lower() == usuario
     except Exception:
         return False
 
@@ -29,11 +46,13 @@ def procesos_programador(incluir_ventanas: bool = False) -> List:
 
     Por defecto solo procesos python: sirve para saber si el programador corre. Con `incluir_ventanas`
     añade las consolas `cmd /k` que lo envuelven, que quedan abiertas y vacías cuando el python muere.
+    Solo los del mismo usuario que este proceso (si no se puede determinar, no se filtra por usuario).
     """
     import psutil
 
-    return [p for p in psutil.process_iter(["pid", "name", "cmdline"])
-            if _es_programador(p, incluir_ventanas) and p.pid != os.getpid()]
+    usuario = usuario_actual()
+    return [p for p in psutil.process_iter(["pid", "name", "cmdline", "username"])
+            if _es_programador(p, incluir_ventanas, usuario) and p.pid != os.getpid()]
 
 
 def detener(espera_seg: float = 10.0) -> int:

@@ -58,13 +58,38 @@ def contar_instancias() -> Optional[int]:
     except ImportError:
         return None
     procesos = {}
-    for p in psutil.process_iter(["pid", "ppid", "name", "cmdline"]):
+    usuario = control_programador.usuario_actual()  # un señuelo de otra cuenta no cuenta como instancia
+    for p in psutil.process_iter(["pid", "ppid", "name", "cmdline", "username"]):
         try:
-            if (p.info["name"] or "").lower().startswith("python") and "programador.py" in " ".join(p.info["cmdline"] or []):
+            if control_programador._es_programador(p, usuario=usuario):
                 procesos[p.info["pid"]] = p.info["ppid"]
         except Exception:
             continue
     return sum(1 for ppid in procesos.values() if ppid not in procesos)
+
+
+def oyentes_ajenos(puerto: int, conexiones=None, propio: Optional[int] = None) -> List[int]:
+    """PIDs de OTROS procesos que escuchan en `puerto` (-1 si no se conoce el PID).
+
+    En Windows, otra cuenta del servidor puede ocupar 127.0.0.1:8765 antes de que arranque el monitor (SO_REUSEADDR
+    permite el doble enlace) y quedarse con las peticiones, token incluido, de quien abre la página. Mejor negarse a
+    arrancar que seguir. Con `conexiones` se prueba sin red; si psutil no puede listar, devuelve [] (no se sabe).
+    """
+    propio = os.getpid() if propio is None else propio
+    if conexiones is None:
+        try:
+            import psutil
+            conexiones = psutil.net_connections(kind="tcp")
+        except Exception:
+            return []
+    ajenos = []
+    for c in conexiones:
+        try:
+            if c.status == "LISTEN" and c.laddr and c.laddr.port == puerto and c.pid != propio:
+                ajenos.append(c.pid if c.pid is not None else -1)
+        except Exception:
+            continue
+    return sorted(set(ajenos))
 
 
 def _sin_credenciales(empleados: List[Dict]) -> List[Dict]:
@@ -1290,6 +1315,12 @@ def main() -> int:
         servidor = Monitor((args.host, args.puerto), args.token, Path(args.empleados) if args.empleados else None)
     except OSError as e:
         print(f"❌ No se pudo abrir el puerto {args.puerto}: {e}\n   ¿Ya hay un monitor abierto? Usa --puerto OTRO.")
+        return 1
+    ajenos = oyentes_ajenos(args.puerto)
+    if ajenos:
+        servidor.server_close()
+        print(f"❌ Otro proceso (PID {', '.join(str(p) for p in ajenos)}) también escucha en el puerto {args.puerto}: "
+              f"podría recibir tu token. No se inicia. Comprueba con `netstat -ano | findstr :{args.puerto}` o usa --puerto OTRO.")
         return 1
 
     if args.host not in _LOCALES:

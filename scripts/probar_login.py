@@ -29,6 +29,7 @@ from src.geovictoria import (
     _SEL,
     Config,
     _crear_contexto_browser,
+    argumentos_chromium,
     verificar_boton_disponible,
     wait_for_iframe,
 )
@@ -97,10 +98,7 @@ async def probar(emp, headless: bool, url: str) -> dict:
          "iframe": None, "boton": None, "error": ""}
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=headless,
-            args=["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage", "--no-sandbox"],
-        )
+        browser = await p.chromium.launch(headless=headless, args=argumentos_chromium())
         try:
             context = await browser.new_context(**_crear_contexto_browser())
             await context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
