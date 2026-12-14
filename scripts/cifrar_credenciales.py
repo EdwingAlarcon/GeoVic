@@ -60,6 +60,8 @@ def escribir_atomico(ruta: Path, datos) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(datos, f, indent=2, ensure_ascii=False)
             f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())  # sin esto, un corte justo después del replace puede dejar el archivo vacío
         os.replace(temporal, ruta)
     except BaseException:
         Path(temporal).unlink(missing_ok=True)

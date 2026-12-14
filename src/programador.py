@@ -74,8 +74,11 @@ def _limpiar_logs_viejos(dias: int = 14) -> None:
     """
     umbral = datetime.now().timestamp() - dias * 86400
     borrados = 0
-    for archivo in log_dir.glob("*.log"):
-        if archivo.name == "alertas.log":
+    # Las capturas de pantalla de login fallido y las exploraciones del portal pueden mostrar usuarios en claro:
+    # no deben acumularse para siempre en disco.
+    patrones = ("*.log", "probar_login_*.png", "exploracion_horas_*")
+    for archivo in (a for patron in patrones for a in log_dir.glob(patron)):
+        if archivo.name == "alertas.log" or not archivo.is_file():
             continue
         if archivo.stat().st_mtime < umbral:
             try:
