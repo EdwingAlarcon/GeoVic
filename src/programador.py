@@ -130,6 +130,7 @@ _NOMBRES: Dict = {}   # id -> nombre, para anotar eventos que solo conocen el id
 _INICIO = datetime.now().isoformat(timespec="seconds")
 _FASE = "arrancando"  # "activo" cuando el scheduler ya corre
 _ULTIMO_TICK: Optional[str] = None
+_URL_SENAL: Optional[str] = None  # URL de la señal externa (secreta, solo en memoria) si está configurada
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +326,8 @@ def alertar_fallo(emp_nombre: str, tipo_marcaje: str, detalle: str = "no ejecuta
         logger.error(f"🚨 ALERTA: [{emp_nombre}] {tipo_marcaje} {detalle} — ver {alerta_file.name}")
     except Exception as e:
         logger.error(f"Error escribiendo alerta: {e}")
+    if _URL_SENAL:  # aviso externo inmediato (src/senal.py); sin datos, en otro hilo
+        senal.avisar_fallo_en_hilo(_URL_SENAL)
 
 
 # ---------------------------------------------------------------------------
@@ -973,6 +976,8 @@ def _iniciar_senal() -> None:
         else:
             logger.warning(f"⚠️ No se pudo enviar la señal externa: {error}")
 
+    global _URL_SENAL
+    _URL_SENAL = url
     senal.Emisor(url, avisar=avisar,
                  sano=lambda: senal.programador_sano(_FASE, _ULTIMO_TICK, _INICIO, datetime.now())).start()
 
