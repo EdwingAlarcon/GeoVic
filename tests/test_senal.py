@@ -92,3 +92,28 @@ def test_el_emisor_no_envia_si_no_esta_sano():
     emisor = senal.Emisor(URL, sano=lambda: False, avisar=lambda *a: None, enviar_fn=enviadas.append)
     emisor.paso()
     assert enviadas == []
+
+
+def test_url_de_fallo_quita_query_y_barra_final():
+    assert senal.url_fallo("https://hc-ping.com/abc/") == "https://hc-ping.com/abc/fail"
+    assert senal.url_fallo("https://hc-ping.com/abc?create=1") == "https://hc-ping.com/abc/fail"
+
+
+def test_aviso_de_fallo_envia_a_fail_y_limita_la_frecuencia(monkeypatch):
+    monkeypatch.setattr(senal, "_ultimo_fallo", None)
+    enviadas, reloj = [], [1000.0]
+    avisar = lambda: senal.avisar_fallo(URL, enviar_fn=lambda u: enviadas.append(u), ahora=lambda: reloj[0])
+    avisar()
+    avisar()  # dentro de la espera: no se repite
+    reloj[0] += senal.FALLO_ESPERA_S + 1
+    avisar()
+    assert enviadas == [URL.rstrip("/") + "/fail"] * 2
+
+
+def test_aviso_de_fallo_nunca_lanza(monkeypatch):
+    monkeypatch.setattr(senal, "_ultimo_fallo", None)
+
+    def roto(u):
+        raise RuntimeError("secreto")
+
+    assert senal.avisar_fallo(URL, enviar_fn=roto) == "RuntimeError"
