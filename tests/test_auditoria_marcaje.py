@@ -226,3 +226,55 @@ def test_una_variable_de_entorno_mala_no_cae_al_archivo_bueno(tmp_path):
 def test_una_url_valida_no_tiene_problema(tmp_path):
     _config(tmp_path, "https://hc-ping.com/ok\n")
     assert senal.diagnosticar(tmp_path, entorno={}) == ("https://hc-ping.com/ok", None)
+
+
+# --- seguridad: auditoría 2 (H3, H4, H6) ----------------------------------------
+
+def _cargar_script(nombre):
+    import importlib.util
+    from pathlib import Path
+    ruta = Path(__file__).resolve().parent.parent / "scripts" / f"{nombre}.py"
+    spec = importlib.util.spec_from_file_location(nombre, ruta)
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+def test_escribir_atomico_fuerza_el_disco_antes_del_replace(tmp_path, monkeypatch):
+    import os
+    cifrar = _cargar_script("cifrar_credenciales")
+    orden = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (orden.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(os, "replace", lambda a, b: (orden.append("replace"), real_replace(a, b))[1])
+    destino = tmp_path / "employees.json"
+    cifrar.escribir_atomico(destino, [{"id": "e1"}])
+    assert orden == ["fsync", "replace"]
+    assert '"e1"' in destino.read_text(encoding="utf-8")
+
+
+def test_la_limpieza_borra_capturas_viejas_pero_no_alertas_ni_datos(prog, tmp_path, monkeypatch):
+    import os
+    import time
+    monkeypatch.setattr(prog, "log_dir", tmp_path)
+    viejo = time.time() - 30 * 86400
+    borrables = ["x.log", "probar_login_e1_20260101_000000.png", "exploracion_horas_e1_1.json"]
+    conservables = ["alertas.log", "portal_e1.json", "registro_e1.json"]
+    for nombre in borrables + conservables:
+        (tmp_path / nombre).write_text("x")
+        os.utime(tmp_path / nombre, (viejo, viejo))
+    (tmp_path / "reciente.log").write_text("x")
+    prog._limpiar_logs_viejos(dias=14)
+    assert not any((tmp_path / n).exists() for n in borrables)
+    assert all((tmp_path / n).exists() for n in conservables + ["reciente.log"])
+
+
+def test_la_exportacion_no_incluye_los_secretos_de_config():
+    from pathlib import Path
+    raiz = Path(__file__).resolve().parent.parent
+    excluye = (raiz / "exportar_exclude.txt").read_text(encoding="utf-8").split()
+    for secreto in ("monitor_token.txt", "ping_url.txt", "novedades.json", "nombres.json", "autoreinicio.txt"):
+        assert secreto in excluye
+    linea = next(l for l in (raiz / "exportar_proyecto.bat").read_text(encoding="utf-8", errors="replace").splitlines()
+                 if "xcopy" in l and "config" in l and "EXPORT_DIR" in l)
+    assert "/EXCLUDE:exportar_exclude.txt" in linea
