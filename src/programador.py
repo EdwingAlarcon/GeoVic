@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from src import bitacora
 from src.cache_estado import get_cache
 from src.control_concurrencia import InstanciaYaEnEjecucion, adquirir_instancia_unica, desactivar_seleccion_consola
-from src import credenciales, novedades
+from src import credenciales, novedades, senal
 from src.empleados import (ausencia_vigente, ausencias_invalidas, cargar_empleados, obtener_horario_dia,
                            reemplazo_de, reemplazos_invalidos, ruta_novedades, ultimos_empleados)
 from src.estado_monitor import confirmacion_de, marcajes_sin_confirmar
@@ -850,6 +850,23 @@ def _iniciar_latido() -> None:
     threading.Thread(target=bucle, name="latido", daemon=True).start()
 
 
+def _iniciar_senal() -> None:
+    """Señal de vida externa (src/senal.py): solo si hay URL configurada."""
+    url = senal.leer_url(Path(__file__).resolve().parent.parent)
+    if not url:
+        logger.info("📡 Señal externa desactivada (sin config/ping_url.txt)")
+        return
+
+    def avisar(ok: bool, error: str) -> None:
+        if ok:
+            logger.info("📡 Señal externa enviada: te avisarán si deja de llegar")
+        else:
+            logger.warning(f"⚠️ No se pudo enviar la señal externa: {error}")
+
+    senal.Emisor(url, avisar=avisar,
+                 sano=lambda: senal.programador_sano(_FASE, _ULTIMO_TICK, _INICIO, datetime.now())).start()
+
+
 def _preparar_scheduler(scheduler: BlockingScheduler) -> None:
     """Deja el scheduler disponible para agendar confirmaciones y añade el job de latido."""
     global _scheduler
@@ -934,6 +951,7 @@ def main() -> None:
     crear_lock_file()
     atexit.register(eliminar_lock_file)
     _iniciar_latido()
+    _iniciar_senal()
     atexit.register(lambda: bitacora.registrar("programador_fin"))
 
     logger.info("\n" + "=" * 80)

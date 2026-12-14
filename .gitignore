@@ -35,6 +35,8 @@ config/novedades.json
 config/nombres.json
 # Token del monitor (scripts/monitor.py --crear-token): secreto de cada servidor
 config/monitor_token.txt
+# URL de la señal externa (src/senal.py): secreto de cada servidor
+config/ping_url.txt
 
 # Claude Code — configuración local del desarrollador
 .claude/settings.local.json

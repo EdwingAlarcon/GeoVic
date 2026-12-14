@@ -16,3 +16,4 @@ desktop.ini
 novedades.json
 nombres.json
 monitor_token.txt
+ping_url.txt
