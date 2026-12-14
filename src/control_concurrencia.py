@@ -3,8 +3,11 @@
 Instancia única: el lock file con PID no basta. Los scripts de reinicio lo borran sin comprobar
 que el proceso anterior murió, y entonces conviven varios programadores marcando a los mismos
 empleados (en producción llegaron a ser tres a la vez). Aquí la exclusión la da el sistema
-operativo (mutex con nombre en Windows, flock en POSIX): no se puede saltar borrando archivos y
-se libera sola cuando el proceso muere, incluso con un kill o un reinicio del servidor.
+operativo (archivo abierto SIN compartir en Windows, flock en POSIX): no se puede saltar borrando
+archivos y se libera sola cuando el proceso muere, incluso con un kill o un reinicio del servidor.
+Antes era un mutex con nombre global: cualquier cuenta del servidor podía crearlo antes y dejar al
+programador legítimo sin arrancar. El archivo guardia vive en src/logs, protegido por la ACL de la
+instalación (la misma que protege las credenciales): quien no puede abrirlo no puede ocuparlo.
 
 Cupo de navegadores: cada job abre su propio Chromium. Si coinciden muchos (08:00, 18:00) el
 equipo se satura y el login hace timeout; el cupo hace esperar a los demás en vez de fallar.
@@ -19,11 +22,8 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# "Global\" abarca todas las sesiones de Windows (RDP incluido), no solo la actual.
-NOMBRE_MUTEX = "Global\\GeoVictoriaProgramadorUnico"
-
 _ERROR_ACCESS_DENIED = 5
-_ERROR_ALREADY_EXISTS = 183
+_ERROR_SHARING_VIOLATION = 32
 _ENABLE_QUICK_EDIT_MODE = 0x0040
 _ENABLE_EXTENDED_FLAGS = 0x0080
 
@@ -34,40 +34,44 @@ class InstanciaYaEnEjecucion(RuntimeError):
     """Otro programador ya tiene la exclusión de instancia única."""
 
 
-def adquirir_instancia_unica(guard_path: Optional[Path] = None, nombre_mutex: str = NOMBRE_MUTEX) -> None:
+def adquirir_instancia_unica(guard_path: Optional[Path] = None, nombre_mutex: str = "") -> None:
     """Toma la exclusión de instancia única hasta que el proceso termine.
 
-    Lanza InstanciaYaEnEjecucion si otro proceso ya la tiene. `guard_path` solo se usa fuera
-    de Windows (archivo que se bloquea con flock; no debe borrarse).
+    Lanza InstanciaYaEnEjecucion si otro proceso ya la tiene, y OSError si no se puede usar el archivo guardia
+    (p. ej. sin permiso): eso NO es "ya hay un programador" y no debe confundirse con ello.
+    `guard_path` es el archivo guardia (no debe borrarse). `nombre_mutex` se conserva solo por compatibilidad:
+    ya no se usa ningún mutex.
     """
     global _recurso_instancia
+    if guard_path is None:
+        raise ValueError("guard_path es obligatorio")
     if sys.platform == "win32":
-        _recurso_instancia = _adquirir_mutex_windows(nombre_mutex)
+        _recurso_instancia = _adquirir_archivo_exclusivo_windows(guard_path)
     else:
-        if guard_path is None:
-            raise ValueError("guard_path es obligatorio fuera de Windows")
         _recurso_instancia = _adquirir_flock(guard_path)
 
 
-def _adquirir_mutex_windows(nombre: str):
+def _adquirir_archivo_exclusivo_windows(ruta: Path):
+    """Abre el archivo guardia con compartición 0: mientras el handle viva, nadie más puede abrirlo ni borrarlo."""
     import ctypes
+    from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
 
-    handle = kernel32.CreateMutexW(None, False, nombre)
-    error = ctypes.get_last_error()
-
-    if not handle:
+    generic_read_write, open_always, atributo_normal = 0xC0000000, 4, 0x80
+    Path(ruta).parent.mkdir(parents=True, exist_ok=True)
+    handle = kernel32.CreateFileW(str(ruta), generic_read_write, 0, None, open_always, atributo_normal, None)
+    if handle in (None, 0, ctypes.c_void_p(-1).value):
+        error = ctypes.get_last_error()
+        if error == _ERROR_SHARING_VIOLATION:
+            raise InstanciaYaEnEjecucion(str(ruta))
         if error == _ERROR_ACCESS_DENIED:
-            # El mutex existe y pertenece a otro usuario/sesión sin permisos para nosotros
-            raise InstanciaYaEnEjecucion(nombre)
-        raise OSError(error, f"No se pudo crear el mutex de instancia única '{nombre}'")
-    if error == _ERROR_ALREADY_EXISTS:
-        kernel32.CloseHandle(handle)
-        raise InstanciaYaEnEjecucion(nombre)
+            raise OSError(error, f"Sin permiso para usar el archivo guardia '{ruta}': revisa la ACL de la carpeta "
+                                 "(no se asume que ya haya un programador en marcha)")
+        raise OSError(error, f"No se pudo abrir el archivo guardia '{ruta}'")
     return handle
 
 

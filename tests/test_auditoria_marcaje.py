@@ -278,3 +278,116 @@ def test_la_exportacion_no_incluye_los_secretos_de_config():
     linea = next(l for l in (raiz / "exportar_proyecto.bat").read_text(encoding="utf-8", errors="replace").splitlines()
                  if "xcopy" in l and "config" in l and "EXPORT_DIR" in l)
     assert "/EXCLUDE:exportar_exclude.txt" in linea
+
+
+# --- seguridad: auditoría 3 (H1 guardia de instancia, H2 procesos ajenos, H5 sandbox, puerto) -------------
+
+class _Proc:
+    def __init__(self, nombre, cmdline, usuario, pid=1):
+        self.pid = pid
+        self.info = {"name": nombre, "cmdline": cmdline, "username": usuario, "pid": pid}
+
+
+def test_un_senuelo_de_otra_cuenta_no_cuenta_como_programador():
+    from src import control_programador as cp
+    propio = _Proc("python.exe", ["python", "src\\programador.py"], "SRV\\operador")
+    senuelo = _Proc("python.exe", ["python", "-c", "import time", "programador.py"], "SRV\\intruso")
+    assert cp._es_programador(propio, usuario="srv\\operador")
+    assert not cp._es_programador(senuelo, usuario="srv\\operador")
+
+
+def test_sin_usuario_conocido_no_se_filtra_por_usuario():
+    from src import control_programador as cp
+    assert cp._es_programador(_Proc("python.exe", ["python", "src\\programador.py"], "SRV\\otro"))
+
+
+def test_la_consola_cmd_solo_cuenta_si_se_piden_ventanas_y_es_del_usuario():
+    from src import control_programador as cp
+    consola = _Proc("cmd.exe", ["cmd", "/k", '""python" src\\programador.py"'], "SRV\\operador")
+    assert not cp._es_programador(consola, usuario="srv\\operador")
+    assert cp._es_programador(consola, incluir_ventanas=True, usuario="srv\\operador")
+    assert not cp._es_programador(_Proc("cmd.exe", consola.info["cmdline"], "SRV\\intruso"),
+                                  incluir_ventanas=True, usuario="srv\\operador")
+
+
+def test_un_proceso_sin_permiso_de_lectura_de_usuario_no_cuenta():
+    from src import control_programador as cp
+    sin_usuario = _Proc("python.exe", ["python", "src\\programador.py"], None)
+    assert not cp._es_programador(sin_usuario, usuario="srv\\operador")
+
+
+def test_el_usuario_actual_se_puede_leer():
+    from src import control_programador as cp
+    assert cp.usuario_actual()
+
+
+def test_chromium_sin_sandbox_por_defecto_y_con_sandbox_si_se_pide(monkeypatch):
+    from src import geovictoria as gv
+    monkeypatch.setattr(gv.Config, "SANDBOX", False)
+    assert "--no-sandbox" in gv.argumentos_chromium()
+    monkeypatch.setattr(gv.Config, "SANDBOX", True)
+    args = gv.argumentos_chromium()
+    assert "--no-sandbox" not in args and "--disable-dev-shm-usage" in args
+
+
+def _monitor():
+    import importlib.util
+    from pathlib import Path
+    ruta = Path(__file__).resolve().parent.parent / "scripts" / "monitor.py"
+    spec = importlib.util.spec_from_file_location("monitor_auditoria", ruta)
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+class _Con:
+    def __init__(self, puerto, pid, estado="LISTEN"):
+        from types import SimpleNamespace
+        self.laddr, self.pid, self.status = SimpleNamespace(port=puerto), pid, estado
+
+
+def test_detecta_a_otro_proceso_escuchando_en_el_puerto():
+    m = _monitor()
+    conexiones = [_Con(8765, 100), _Con(8765, 200), _Con(9999, 300), _Con(8765, 400, "ESTABLISHED")]
+    assert m.oyentes_ajenos(8765, conexiones, propio=100) == [200]
+
+
+def test_sin_otros_oyentes_no_hay_problema_y_un_pid_desconocido_se_marca():
+    m = _monitor()
+    assert m.oyentes_ajenos(8765, [_Con(8765, 100)], propio=100) == []
+    assert m.oyentes_ajenos(8765, [_Con(8765, None)], propio=100) == [-1]
+
+
+import sys as _sys
+_win = pytest.mark.skipif(_sys.platform != "win32", reason="guardia exclusivo de Windows")
+
+
+@_win
+def test_el_guardia_no_se_puede_borrar_ni_ocupar_mientras_vive_el_programador(tmp_path):
+    import subprocess
+    from pathlib import Path
+    from src import control_concurrencia as cc
+    guardia = tmp_path / "g.guard"
+    codigo = ("import sys; sys.path.insert(0, %r)\n"
+              "from pathlib import Path\nfrom src import control_concurrencia as cc\n"
+              "cc.adquirir_instancia_unica(Path(%r))\nprint('listo', flush=True)\nsys.stdin.readline()\n"
+              % (str(Path(__file__).resolve().parent.parent), str(guardia)))
+    hijo = subprocess.Popen([_sys.executable, "-c", codigo], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert hijo.stdout.readline().strip() == "listo"
+        with pytest.raises(PermissionError):
+            guardia.unlink()  # borrar el guardia (lo que hacían los scripts de reinicio) no abre paso a un segundo
+        with pytest.raises(cc.InstanciaYaEnEjecucion):
+            cc.adquirir_instancia_unica(guardia)
+    finally:
+        hijo.stdin.close()
+        hijo.wait(timeout=15)
+
+
+@_win
+def test_sin_permiso_sobre_el_guardia_no_se_confunde_con_ya_en_ejecucion(tmp_path):
+    from src import control_concurrencia as cc
+    # Un directorio donde debería haber un archivo: Windows responde "acceso denegado"
+    with pytest.raises(OSError) as e:
+        cc.adquirir_instancia_unica(tmp_path)
+    assert not isinstance(e.value, cc.InstanciaYaEnEjecucion)
