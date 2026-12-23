@@ -36,7 +36,7 @@ border:1px solid color-mix(in srgb,var(--c) 34%,transparent);background:color-mi
 .msgs li .ic{width:1.2em;height:1.2em;color:var(--c)}
 .msgs .critico{--c:var(--cr)}.msgs .aviso{--c:var(--av)}.msgs .ok{--c:var(--ok)}
 main{max-width:1360px;margin:0 auto;padding:18px 24px 48px;display:grid;gap:18px;grid-template-columns:minmax(0,1fr);align-items:start}
-@media (min-width:1000px){main{grid-template-columns:minmax(0,1fr) minmax(0,1.05fr)}main>section:nth-of-type(3),main>footer{grid-column:1/-1}}
+@media (min-width:1000px){main{grid-template-columns:minmax(0,1fr) minmax(0,1.05fr)}main>.card-empleados,main>footer{grid-column:1/-1}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:var(--sh);min-height:100%}
 .card>h2,.card summary h2{margin:0 0 16px;font:600 11.5px/1 var(--ff);letter-spacing:.14em;text-transform:uppercase;color:var(--faint);display:flex;align-items:center;gap:9px}
 .card>h2 .ic,.card summary h2 .ic{color:var(--ac);width:16px;height:16px}
@@ -152,3 +152,20 @@ dialog input[type=date],dialog input[type=text]{font:inherit;font-size:14px;padd
 @media (max-width:640px){.top{padding:10px 14px}main{padding:14px}.msgs{padding:12px 14px 0}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi span{font-size:17px}.ctl button{flex:1 1 auto;justify-content:center}
 ul.act .n{min-width:110px}.card{padding:16px}.wrap{margin:0 -16px}.res>div{flex-wrap:wrap}.donut{width:108px;height:108px}.donut .centro b{font-size:27px}}
 @media (min-width:1000px) and (max-width:1250px){.kpi span{font-size:19px}}
+/* Jerarquía operativa y acabados para escritorio remoto. */
+.top{padding-top:20px;padding-bottom:20px}
+.brand h1{letter-spacing:-.04em}
+main{gap:16px}
+.card{position:relative;border-radius:16px;box-shadow:0 1px 2px color-mix(in srgb,var(--tx) 5%,transparent),0 18px 40px -30px color-mix(in srgb,var(--tx) 30%,transparent)}
+.card-programador,.card-resumen{border-top:3px solid color-mix(in srgb,var(--ac) 55%,var(--line))}
+.card-incidencias{border-left:3px solid color-mix(in srgb,var(--av) 50%,var(--line))}
+.card-programador .ctl{padding-top:16px;border-top:1px solid var(--line)}
+.card-salud #salud{font-size:13px;line-height:1.9}
+.card summary{cursor:pointer}
+.card summary h2{display:inline-flex}
+.card-incidencias summary #inc-cuenta{margin-left:12px}
+.kpi{background:color-mix(in srgb,var(--ac) 4%,var(--card));padding:14px}
+.kpi span{font-weight:600;font-size:20px}
+.card-empleados th{background:color-mix(in srgb,var(--ac) 4%,var(--card))}
+.card-empleados td{padding-top:16px;padding-bottom:16px}
+@media (max-width:600px){main{padding:12px 14px 36px;gap:12px}.card{padding:17px}.wrap{margin:0 -17px}.kpi{padding:10px}.kpi span{font-size:16px}.card-incidencias summary #inc-cuenta{display:block;margin:6px 0 0}}

@@ -34,7 +34,7 @@
 </header>
 <ul class="msgs" id="msgs"></ul>
 <main>
- <section class="card"><h2><svg class="ic"><use href="#i-pulse"/></svg>Programador</h2><div class="kpis" id="prog"></div>
+ <section class="card card-programador"><h2><svg class="ic"><use href="#i-pulse"/></svg>Programador</h2><div class="kpis" id="prog"></div>
   <div class="ctl" id="ctl" hidden>
    <button id="b-reiniciar"><svg class="ic"><use href="#i-refresh"/></svg>Reiniciar</button>
    <button id="b-detener" class="pel"><svg class="ic"><use href="#i-stop"/></svg>Detener</button>
@@ -42,14 +42,14 @@
    <button id="b-marcar" class="pri" hidden><svg class="ic"><use href="#i-hand"/></svg><span id="t-marcar">Marcar pendientes</span></button>
    <span class="small" id="vig" title="Si el programador se detiene solo (sin Detener ni detener_programador.bat), se reinicia a los 3 min; máximo 2 veces por hora."></span>
    <span class="small" id="ctlmsg" role="status"></span></div></section>
- <section class="card"><h2><svg class="ic"><use href="#i-list"/></svg>Resumen del día</h2><div class="res" id="resumen"></div><div class="small" id="alertas" style="margin-top:10px"></div></section>
- <section class="card"><h2>Salud del servidor</h2><div id="salud" class="small"></div></section>
- <section class="card"><details><summary><h2>Incidencias</h2><span id="inc-cuenta" class="small"></span></summary>
+ <section class="card card-resumen"><h2><svg class="ic"><use href="#i-list"/></svg>Resumen del día</h2><div class="res" id="resumen"></div><div class="small" id="alertas" style="margin-top:10px"></div></section>
+ <section class="card card-salud"><h2>Salud del servidor</h2><div id="salud" class="small"></div></section>
+ <section class="card card-incidencias"><details><summary><h2>Incidencias</h2><span id="inc-cuenta" class="small"></span></summary>
   <label>Mostrar <select id="filtro-casos"><option value="todos">Todas</option><option value="abiertos">Pendientes</option><option value="cerrados">Últimas 20 resueltas</option></select></label>
   <p class="small">Resolver solo cambia el seguimiento. Comprueba el portal antes de cerrar el caso.</p>
   <div class="wrap"><table><thead><tr><th>Fecha</th><th>ID</th><th>Motivo</th><th>Estado</th><th>Duración</th><th>Gestión</th></tr></thead>
   <tbody id="inc-filas"></tbody></table></div></details></section>
- <section class="card"><h2><svg class="ic"><use href="#i-users"/></svg>Empleados<span class="orden"><span class="b no_confirmada" id="orden-prob" hidden></span><label>Orden<select id="orden" aria-label="Orden de la tabla"><option value="prioridad">Prioridad (problemas primero)</option><option value="id">ID</option><option value="nombre">Nombre</option><option value="hora">Hora de entrada</option></select></label></span></h2><div class="wrap"><table><thead><tr><th>Empleado</th><th>Entrada</th><th>Salida</th><th>Último login</th></tr></thead><tbody id="filas"></tbody></table></div></section>
+ <section class="card card-empleados"><h2><svg class="ic"><use href="#i-users"/></svg>Empleados<span class="orden"><span class="b no_confirmada" id="orden-prob" hidden></span><label>Orden<select id="orden" aria-label="Orden de la tabla"><option value="prioridad">Prioridad (problemas primero)</option><option value="id">ID</option><option value="nombre">Nombre</option><option value="hora">Hora de entrada</option></select></label></span></h2><div class="wrap"><table><thead><tr><th>Empleado</th><th>Entrada</th><th>Salida</th><th>Último login</th></tr></thead><tbody id="filas"></tbody></table></div></section>
  <section class="card"><h2><svg class="ic"><use href="#i-clock"/></svg>Actividad reciente</h2><ul class="act" id="act"></ul></section>
  <section class="card"><details id="logbox"><summary><h2><svg class="ic"><use href="#i-log"/></svg>Log en vivo</h2><span class="small">usuarios y claves ocultos</span></summary>
   <div class="lb small"><select id="logsel" aria-label="Archivo de log"><option value="programador">programador</option><option value="geovictoria">geovictoria (navegador)</option></select>
