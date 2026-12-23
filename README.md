@@ -1,5 +1,10 @@
 # GeoVictoria - Marcaje Automático de Asistencia 🇨🇴
 
+> **Actualización de GeoVic**. Consulta la [guía de operación](docs/operacion.md) antes de desplegar.
+> Los avisos de incidencias necesitan un segundo check. El monitor requiere la carpeta completa
+> de recursos y permite revisar y resolver casos desde el servidor.
+
+
 Sistema automatizado de marcaje de asistencia para GeoVictoria, configurado específicamente para Colombia con soporte completo de festivos nacionales.
 
 ## 🚀 Instalación Rápida

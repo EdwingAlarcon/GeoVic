@@ -99,21 +99,11 @@ def test_url_de_fallo_quita_query_y_barra_final():
     assert senal.url_fallo("https://hc-ping.com/abc?create=1") == "https://hc-ping.com/abc/fail"
 
 
-def test_aviso_de_fallo_envia_a_fail_y_limita_la_frecuencia(monkeypatch):
-    monkeypatch.setattr(senal, "_ultimo_fallo", None)
-    enviadas, reloj = [], [1000.0]
-    avisar = lambda: senal.avisar_fallo(URL, enviar_fn=lambda u: enviadas.append(u), ahora=lambda: reloj[0])
-    avisar()
-    avisar()  # dentro de la espera: no se repite
-    reloj[0] += senal.FALLO_ESPERA_S + 1
-    avisar()
-    assert enviadas == [URL.rstrip("/") + "/fail"] * 2
-
-
-def test_aviso_de_fallo_nunca_lanza(monkeypatch):
-    monkeypatch.setattr(senal, "_ultimo_fallo", None)
-
-    def roto(u):
-        raise RuntimeError("secreto")
-
-    assert senal.avisar_fallo(URL, enviar_fn=roto) == "RuntimeError"
+def test_canal_independiente_sin_secretos(tmp_path):
+    assert senal.canal_incidencias(tmp_path, URL, {}) == (None, None)
+    for valor in (URL, URL + "/", URL + "/fail", "http://example.invalid/secreto"):
+        url, error = senal.canal_incidencias(tmp_path, URL, {"GEOVICTORIA_INCIDENCIAS_URL": valor})
+        assert not url and error and "secreto" not in error
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/ping_incidencias.txt").write_text(URL + "-otro")
+    assert senal.canal_incidencias(tmp_path, URL, {}) == (URL + "-otro", None)

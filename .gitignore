@@ -37,6 +37,7 @@ config/nombres.json
 config/monitor_token.txt
 # URL de la señal externa (src/senal.py): secreto de cada servidor
 config/ping_url.txt
+config/ping_incidencias.txt
 
 # Claude Code — configuración local del desarrollador
 .claude/settings.local.json
@@ -69,3 +70,5 @@ desktop.ini
 # Archivos de exportación
 GeoVic-Portable.zip
 *.zip
+
+.geovic-respaldos/

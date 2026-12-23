@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GeoVic · Monitor</title>
+<link id="fav" rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%231a7f45'/%3E%3C/svg%3E">
+<style>
+{{css}}</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></symbol>
+<symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 3 3 5-6"/></symbol>
+<symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.6v.1"/></symbol>
+<symbol id="i-bad" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-check2" viewBox="0 0 24 24"><path d="m2.5 12.5 4.5 4.5L16 8M11 16.5l.5.5L21 7.5"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></symbol>
+<symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 12V6.5a1.5 1.5 0 0 1 3 0V11m0-1V5a1.5 1.5 0 0 1 3 0v6m0-4a1.5 1.5 0 0 1 3 0v6.5a7 7 0 0 1-7 7c-2.5 0-4-1.2-5.5-3.5L4 14.5a1.5 1.5 0 0 1 2.4-1.7L8 14.5"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21h4"/></symbol>
+<symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 9.5-4.9M18 11v5.5l1.5 2h-15M10 21h4M3 3l18 18"/></symbol>
+<symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></symbol>
+<symbol id="i-log" viewBox="0 0 24 24"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8.5h8M8 12.5h8M8 16.5h5"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c.5-3.6 3-5.5 6.5-5.5s6 1.9 6.5 5.5M16 5.2a3.5 3.5 0 0 1 0 6.6M18.5 14.8c1.7.7 2.7 2.3 3 5.2"/></symbol>
+<symbol id="i-contrast" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.1M4.5 12h.1M4.5 18h.1"/></symbol>
+</defs></svg>
+<header>
+ <div class="top">
+  <div class="logo"><svg class="ic"><use href="#i-pin"/></svg></div>
+  <div class="brand"><h1>GeoVic<b>Monitor</b></h1><div class="sub" id="sub">Conectando…</div></div>
+  <div class="estado ok" id="cab" role="status"><span id="cab-ic"></span><span id="titulo">Cargando…</span></div>
+ </div>
+</header>
+<ul class="msgs" id="msgs"></ul>
+<main>
+ <section class="card"><h2><svg class="ic"><use href="#i-pulse"/></svg>Programador</h2><div class="kpis" id="prog"></div>
+  <div class="ctl" id="ctl" hidden>
+   <button id="b-reiniciar"><svg class="ic"><use href="#i-refresh"/></svg>Reiniciar</button>
+   <button id="b-detener" class="pel"><svg class="ic"><use href="#i-stop"/></svg>Detener</button>
+   <button id="b-iniciar"><svg class="ic"><use href="#i-play"/></svg>Iniciar</button>
+   <button id="b-marcar" class="pri" hidden><svg class="ic"><use href="#i-hand"/></svg><span id="t-marcar">Marcar pendientes</span></button>
+   <span class="small" id="vig" title="Si el programador se detiene solo (sin Detener ni detener_programador.bat), se reinicia a los 3 min; máximo 2 veces por hora."></span>
+   <span class="small" id="ctlmsg" role="status"></span></div></section>
+ <section class="card"><h2><svg class="ic"><use href="#i-list"/></svg>Resumen del día</h2><div class="res" id="resumen"></div><div class="small" id="alertas" style="margin-top:10px"></div></section>
+ <section class="card"><h2>Salud del servidor</h2><div id="salud" class="small"></div></section>
+ <section class="card"><details><summary><h2>Incidencias</h2><span id="inc-cuenta" class="small"></span></summary>
+  <label>Mostrar <select id="filtro-casos"><option value="todos">Todas</option><option value="abiertos">Pendientes</option><option value="cerrados">Últimas 20 resueltas</option></select></label>
+  <p class="small">Resolver solo cambia el seguimiento. Comprueba el portal antes de cerrar el caso.</p>
+  <div class="wrap"><table><thead><tr><th>Fecha</th><th>ID</th><th>Motivo</th><th>Estado</th><th>Duración</th><th>Gestión</th></tr></thead>
+  <tbody id="inc-filas"></tbody></table></div></details></section>
+ <section class="card"><h2><svg class="ic"><use href="#i-users"/></svg>Empleados<span class="orden"><span class="b no_confirmada" id="orden-prob" hidden></span><label>Orden<select id="orden" aria-label="Orden de la tabla"><option value="prioridad">Prioridad (problemas primero)</option><option value="id">ID</option><option value="nombre">Nombre</option><option value="hora">Hora de entrada</option></select></label></span></h2><div class="wrap"><table><thead><tr><th>Empleado</th><th>Entrada</th><th>Salida</th><th>Último login</th></tr></thead><tbody id="filas"></tbody></table></div></section>
+ <section class="card"><h2><svg class="ic"><use href="#i-clock"/></svg>Actividad reciente</h2><ul class="act" id="act"></ul></section>
+ <section class="card"><details id="logbox"><summary><h2><svg class="ic"><use href="#i-log"/></svg>Log en vivo</h2><span class="small">usuarios y claves ocultos</span></summary>
+  <div class="lb small"><select id="logsel" aria-label="Archivo de log"><option value="programador">programador</option><option value="geovictoria">geovictoria (navegador)</option></select>
+   <label><input type="checkbox" id="logsolo"> solo avisos y errores</label> <span id="logarch"></span></div>
+  <pre id="logtxt" class="log">Abre este panel para ver el log.</pre></details></section>
+ <section class="card" id="hist"><details id="histbox"><summary><h2><svg class="ic"><use href="#i-clock"/></svg>Historial de marcajes</h2><span class="small">hora de cada entrada y salida por día (auditoría)</span></summary>
+  <div class="lb small"><span class="seg" role="group" aria-label="Acción"><button type="button" id="h-entrada" aria-pressed="true">Entrada</button><button type="button" id="h-salida" aria-pressed="false">Salida</button></span>
+   <label>Días <select id="hist-dias" aria-label="Días a mostrar"><option value="7">7</option><option value="14" selected>14</option><option value="30">30</option></select></label>
+   <button type="button" id="h-csv"><svg class="ic"><use href="#i-list"/></svg>Exportar CSV</button> <span id="hist-msg" class="error"></span></div>
+  <div class="wrap"><table class="hist"><thead id="hist-cab"></thead><tbody id="hist-filas"></tbody></table></div>
+  <details><summary>Estadísticas diarias del servicio</summary>
+   <button type="button" id="stats-csv">Exportar estadísticas CSV</button>
+   <div class="wrap"><table><thead><tr><th>Día</th><th>Confirmadas / verificadas</th><th>Confirmación</th><th>Login medio</th><th>Errores de login</th><th>Alertas</th></tr></thead><tbody id="hist-stats"></tbody></table></div>
+   <p class="small">Solo días con eventos. Antes de identificar cada intento se cuenta cada consulta por separado.</p>
+  </details>
+  <div class="small" id="hist-pie" style="margin-top:10px"></div></details></section>
+ <footer><span class="pulso" aria-hidden="true"></span><span>Se actualiza cada 5 s · <span id="ult"></span></span>
+  <span>Solo lectura (salvo los botones y las novedades, solo desde este equipo)</span>
+  <span class="der"><button id="tema" title="Cambiar el tema"><svg class="ic"><use href="#i-contrast"/></svg><span>Tema: automático</span></button>
+  <button id="snd"><svg class="ic"><use href="#i-bell-off"/></svg><span>Sonido apagado</span></button></span></footer>
+</main>
+<dialog id="nov" aria-labelledby="nov-tit"><form method="dialog" id="nov-form">
+ <h3 id="nov-tit">Novedad</h3>
+ <fieldset><legend>TIPO</legend>
+  <label><input type="radio" name="tipo" value="ausencia" checked> Vacaciones, licencia o incapacidad (con fechas)</label>
+  <label><input type="radio" name="tipo" value="desactivado"> Desactivar desde hoy (hasta que lo reactives)</label>
+  <label><input type="radio" name="tipo" value="retiro"> Retiro (deja de marcar después de su último día)</label>
+ </fieldset>
+ <div class="campos" id="c-ausencia">
+  <label>Desde<input type="date" id="n-desde" required></label>
+  <label>Hasta (vacío = sin fecha de fin)<input type="date" id="n-hasta"></label>
+  <label style="grid-column:1/-1">Motivo<input type="text" id="n-motivo" maxlength="60" list="motivos" placeholder="vacaciones"></label>
+ </div>
+ <div class="campos" id="c-retiro" hidden><label>Último día que marca<input type="date" id="n-ultimo"></label></div>
+ <datalist id="motivos"><option value="vacaciones"><option value="licencia"><option value="incapacidad"><option value="permiso"><option value="calamidad"></datalist>
+ <div class="small">Se aplica sin reiniciar el programador. Solo se guarda en config/novedades.json (sin contraseñas).</div>
+ <div class="small error" id="nov-msg" role="alert"></div>
+ <div class="pie"><button type="button" id="nov-cancelar">Cancelar</button><button type="submit" class="pri" id="nov-guardar">Guardar</button></div>
+</form></dialog>
+<dialog id="nom" aria-labelledby="nom-tit"><form method="dialog" id="nom-form">
+ <h3 id="nom-tit">Editar nombre</h3>
+ <div class="small" id="nom-id"></div>
+ <div class="campos"><label style="grid-column:1/-1">Nombre completo<input type="text" id="nom-texto" maxlength="80" autocomplete="off" required></label></div>
+ <div class="small">Es solo la etiqueta que se ve en el monitor y en los logs. No cambia el usuario, la contraseña ni lo que se marca. Se guarda en config/nombres.json (sin contraseñas) y no hace falta reiniciar.</div>
+ <div class="small error" id="nom-msg" role="alert"></div>
+ <div class="pie"><button type="button" id="nom-cancelar">Cancelar</button><button type="button" id="nom-restablecer" hidden>Restablecer</button><button type="submit" class="pri" id="nom-guardar">Guardar</button></div>
+</form></dialog>
+<script>
+{{js}}</script></body></html>

@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.empleados import cargar_empleados
+from src.control_concurrencia import reserva_empleado
 from src.geovictoria import run
 
 LOG_DIR = REPO_ROOT / "src" / "logs"
@@ -140,16 +141,17 @@ def main() -> None:
         print(f"   → Accion: {accion}  (se guardara como '{tipo}')")
 
         try:
-            resultado = asyncio.run(run(accion_esperada=accion, empleado=emp))
+            with reserva_empleado(LOG_DIR, emp["id"]):
+                resultado = asyncio.run(run(accion_esperada=accion, empleado=emp))
 
-            if resultado:
-                guardar_registro(emp["id"], tipo)
-                print(f"   ✅ Exito: marcaje '{resultado}' ejecutado")
-                resultados.append((emp["nombre"], accion, "OK"))
-            else:
-                print(f"   ❌ El portal no ejecuto el marcaje")
-                print(f"      (puede que el boton no sea '{accion}' ahora mismo)")
-                resultados.append((emp["nombre"], accion, "FALLO - boton incorrecto"))
+                if resultado:
+                    guardar_registro(emp["id"], tipo)
+                    print(f"   ✅ Exito: marcaje '{resultado}' ejecutado")
+                    resultados.append((emp["nombre"], accion, "OK"))
+                else:
+                    print(f"   ❌ El portal no ejecuto el marcaje")
+                    print(f"      (puede que el boton no sea '{accion}' ahora mismo)")
+                    resultados.append((emp["nombre"], accion, "FALLO - boton incorrecto"))
 
         except Exception as e:
             print(f"   ❌ Error: {e}")

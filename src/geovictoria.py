@@ -11,9 +11,9 @@ from dotenv import load_dotenv
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 
 try:
-    from src.control_concurrencia import CupoNavegador, maximo_navegadores_desde_entorno
+    from src.control_concurrencia import CupoNavegador, maximo_navegadores_desde_entorno, reserva_empleado
 except ImportError:  # ejecución directa: python src/geovictoria.py
-    from control_concurrencia import CupoNavegador, maximo_navegadores_desde_entorno
+    from control_concurrencia import CupoNavegador, maximo_navegadores_desde_entorno, reserva_empleado
 
 try:
     from src.bitacora import registrar
@@ -47,19 +47,16 @@ class Config:
     LOGIN_TIMEOUT = 25000
     # Navegadores simultáneos como máximo (el resto de jobs espera). GEOVICTORIA_MAX_NAVEGADORES lo cambia.
     MAX_NAVEGADORES = maximo_navegadores_desde_entorno()
-    # Sandbox de Chromium. Hasta validarlo contra el portal real se sigue lanzando con --no-sandbox (comportamiento
-    # histórico). GEOVICTORIA_SANDBOX=1 lo activa: en Windows no hace falta desactivarlo y protege la cuenta del
-    # programador (que descifra las credenciales) si una página explota el navegador. Probar con UN empleado:
-    # set GEOVICTORIA_SANDBOX=1 y scripts\probar_login.bat <id>; si el login funciona, fijar la variable en el servidor.
+    # Activación explícita tras una prueba controlada en el servidor.
     SANDBOX = os.getenv("GEOVICTORIA_SANDBOX", "").strip().lower() in ("1", "true", "yes")
 
 
-def argumentos_chromium() -> list:
-    """Argumentos de lanzamiento de Chromium (un solo sitio para el programador y los scripts)."""
-    argumentos = ["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"]
-    if not Config.SANDBOX:
-        argumentos.append("--no-sandbox")
-    return argumentos
+async def lanzar_chromium(playwright, headless: bool):
+    """Playwright añade --no-sandbox salvo que reciba chromium_sandbox=True."""
+    return await playwright.chromium.launch(
+        headless=headless, chromium_sandbox=Config.SANDBOX,
+        args=["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"],
+    )
 
 
 _cupo_navegador = CupoNavegador(Config.MAX_NAVEGADORES)
@@ -331,7 +328,7 @@ async def verificar_estado(empleado: Optional[Dict] = None) -> Optional[str]:
         logger.debug(f"{tag}🔍 Verificando estado...")
 
         async with _cupo_navegador.reservar(tag), async_playwright() as p:
-            browser = await p.chromium.launch(headless=Config.HEADLESS, args=argumentos_chromium())
+            browser = await lanzar_chromium(p, Config.HEADLESS)
             context = await browser.new_context(**_crear_contexto_browser())
             await context.add_init_script(
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
@@ -380,7 +377,7 @@ async def run(accion_esperada: Optional[str] = None, empleado: Optional[Dict] = 
         logger.info("=" * 60)
 
         async with _cupo_navegador.reservar(tag), async_playwright() as p:
-            browser = await p.chromium.launch(headless=Config.HEADLESS, args=argumentos_chromium())
+            browser = await lanzar_chromium(p, Config.HEADLESS)
             context = await browser.new_context(**_crear_contexto_browser())
             await context.add_init_script(
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
@@ -437,4 +434,5 @@ async def run(accion_esperada: Optional[str] = None, empleado: Optional[Dict] = 
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    with reserva_empleado(Path(__file__).resolve().parent / "logs", "default"):
+        asyncio.run(run())

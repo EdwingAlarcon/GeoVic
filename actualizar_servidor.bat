@@ -75,6 +75,20 @@ echo.
 echo Destino: %TARGET%
 echo Se conservan: .env, config\employees.json, config\festivos_adicionales.json, config\novedades.json, config\nombres.json, src\logs, .venv
 echo.
+if exist "%TARGET%\.venv\Scripts\python.exe" (
+    set "PYTHON=%TARGET%\.venv\Scripts\python.exe"
+) else (
+    set "PYTHON=python"
+    echo       [WARN] No hay .venv en el destino; se usa el Python del sistema
+)
+REM Validar antes de interrumpir el servicio.
+set "ACT=%SRC%\scripts\actualizacion.py"
+"%PYTHON%" -I "%ACT%" validar "%TARGET%"
+if errorlevel 1 (
+    echo [ERROR] Paquete invalido. No se han detenido los procesos.
+    pause
+    exit /b 1
+)
 echo [1/5] Cerrando el programador y el monitor en marcha, con sus ventanas...
 schtasks /end /tn "%TASK%" >nul 2>&1
 REM Se cierran los procesos python Y las ventanas de consola (cmd) que los envuelven: si solo se mata el
@@ -83,6 +97,12 @@ REM las ventanas viejas ya acumuladas y la de "Log en vivo". Solo toca procesos 
 REM comandos); no toca otros python ni este mismo actualizador.
 powershell -NoProfile -Command "$yo = $PID; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $yo -and ( ($_.Name -match '^(python|pythonw|cmd)(\.exe)?$' -and $_.CommandLine -match 'programador\.py|monitor\.py|\\monitor\.bat|\\iniciar_programador\.bat|\\ver_log_en_vivo\.bat') -or ($_.Name -match '^(powershell|pwsh)(\.exe)?$' -and $_.CommandLine -match 'programador_\*\.log') ) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host ('      cerrado: ' + $_.Name + ' PID ' + $_.ProcessId) }"
 ping -n 4 127.0.0.1 >nul
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; if (Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^pythonw?(\.exe)?$' -and $_.CommandLine -match '(programador|monitor)\.py' }) { exit 1 }"
+if errorlevel 1 (
+    echo [ERROR] No se pudo confirmar la parada. Se cancela la copia.
+    pause
+    exit /b 1
+)
 if exist "%TARGET%\src\logs\programador.lock" del /F /Q "%TARGET%\src\logs\programador.lock"
 
 REM Limpieza automatica de la tarea "arranque sin sesion" (S4U) que instalo una version anterior:
@@ -129,39 +149,12 @@ for %%F in (CONFIGURAR_TAREA_WINDOWS.md INICIAR_SIN_REINICIAR.md INSTALACION.md)
 echo       OK
 
 echo [2/5] Copiando codigo...
-REM robocopy: codigos de salida 0-7 = exito, 8 o mayor = error. Sin /PURGE: no borra nada del destino.
-robocopy "%SRC%\src" "%TARGET%\src" /E /XD logs __pycache__ .pytest_cache /XF *.log *.pyc /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 goto :err_copia
-robocopy "%SRC%\scripts" "%TARGET%\scripts" /E /XD __pycache__ /XF *.pyc /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 goto :err_copia
-if exist "%SRC%\tests" (
-    robocopy "%SRC%\tests" "%TARGET%\tests" /E /XD __pycache__ .pytest_cache /XF *.pyc /NFL /NDL /NJH /NJS /NP >nul
-    if errorlevel 8 goto :err_copia
-)
-if exist "%SRC%\docs" (
-    robocopy "%SRC%\docs" "%TARGET%\docs" /E /NFL /NDL /NJH /NJS /NP >nul
-    if errorlevel 8 goto :err_copia
-)
-REM config: nunca se pisan los datos propios del servidor (credenciales, festivos adicionales y novedades
-REM del personal que se gestionan desde el monitor).
-REM selectors.json si se actualiza: refleja el DOM actual del portal.
-robocopy "%SRC%\config" "%TARGET%\config" /E /XF employees.json festivos_adicionales.json novedades.json nombres.json monitor_token.txt ping_url.txt /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 goto :err_copia
-if not exist "%TARGET%\config\festivos_adicionales.json" (
-    if exist "%SRC%\config\festivos_adicionales.json" copy /Y "%SRC%\config\festivos_adicionales.json" "%TARGET%\config\" >nul
-)
-for %%F in (requirements.txt setup.bat setup.sh README.md LEEME_PRIMERO.txt exportar_exclude.txt .env.example actualizar_servidor.bat) do (
-    if exist "%SRC%\%%F" copy /Y "%SRC%\%%F" "%TARGET%\" >nul
-)
+REM Lista permitida: de config solo selectors.json. Nunca se copian secretos ni logs.
+"%PYTHON%" -I "%ACT%" copiar "%TARGET%"
+if errorlevel 1 goto :err_copia
 echo       OK
 
 echo [3/5] Instalando dependencias...
-if exist "%TARGET%\.venv\Scripts\python.exe" (
-    set "PYTHON=%TARGET%\.venv\Scripts\python.exe"
-) else (
-    set "PYTHON=python"
-    echo       [WARN] No hay .venv en el destino; se usa el Python del sistema
-)
 "%PYTHON%" -m pip install -r "%TARGET%\requirements.txt" --quiet
 if errorlevel 1 (
     echo       [WARN] Algunas dependencias no se pudieron instalar.
@@ -177,10 +170,20 @@ start "Programador GeoVictoria" /D "%TARGET%" cmd /k ""%PYTHON%" src\programador
 start "Monitor GeoVictoria" /D "%TARGET%" cmd /k ""%PYTHON%" scripts\monitor.py --abrir"
 ping -n 8 127.0.0.1 >nul
 
-echo [5/5] Verificando...
-powershell -NoProfile -Command "$m = Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match 'monitor\.py' }; if ($m) { Write-Host '[OK] Monitor en http://127.0.0.1:8765' } else { Write-Host '[AVISO] No se detecta el monitor; abrelo con scripts\monitor.bat (el programador no depende de el).' }"
-powershell -NoProfile -Command "$p = Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match 'programador\.py' }; if ($p) { Write-Host ('[OK] Programador en ejecucion (PID ' + (($p | ForEach-Object ProcessId) -join ', ') + ')') } else { Write-Host '[WARN] No se detecta el proceso. Mira la ventana Programador GeoVictoria.'; exit 1 }"
-
+echo [5/5] Verificando latido y monitor...
+"%PYTHON%" -I "%ACT%" latido "%TARGET%"
+if errorlevel 1 (
+    echo [AVISO] Sin latido activo verificado en 90 s. Revisa el monitor y los logs.
+    echo No se restaura automaticamente mientras pueda haber procesos activos.
+    pause
+    exit /b 1
+)
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; if (-not (Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match 'monitor\.py' })) { exit 1 }"
+if errorlevel 1 (
+    echo [AVISO] Programador activo, monitor no detectado. Revisa scripts\monitor.bat.
+    pause
+    exit /b 1
+)
 echo.
 echo ================================================
 echo   ACTUALIZACION COMPLETADA
@@ -195,9 +198,7 @@ exit /b 0
 
 :err_copia
 echo.
-echo [ERROR] Fallo el copiado de archivos ^(robocopy codigo %errorlevel%^).
-echo         El programador quedo detenido. Revisa permisos y que no haya archivos en uso,
-echo         y vuelve a ejecutar este script.
-echo.
+echo [ERROR] Actualizacion detenida. Revisa el resultado de restauracion y el respaldo.
+echo El programador no se reinicio. Comprueba el codigo antes de iniciarlo.
 pause
 exit /b 1

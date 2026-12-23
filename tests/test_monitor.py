@@ -656,3 +656,59 @@ def test_el_monitor_avisa_si_el_portal_no_tiene_una_marca_que_hicimos(monitor_mo
     assert textos == [f"Ana: {ayer} entrada: programador 08:01:12, el portal no tiene la marca"]
     conciliacion.guardar(tmp_path, "e1", {ayer: {"entrada": "08:01", "salida": None}})                       # el portal ya coincide
     assert not [m for m in monitor_mod.leer_estado(empleados_json)["mensajes"] if "portal" in m["texto"]]
+
+
+def test_incidencias_usan_token_y_no_modifican_marcajes(monitor_mod, empleados_json):
+    from src import incidencias
+    numero = incidencias.abrir(bitacora.LOG_DIR, "e1", "Salida", "inconclusa")
+    srv = _servidor(monitor_mod, empleados_json, "prueba")
+    try:
+        cab = {**OK, "X-Token": "prueba"}
+        datos = {"accion": "revisar", "numero": numero}
+        assert _post(srv, datos, OK)[0] == 401
+        assert _post(srv, datos, cab)[0] == 200
+        estado = json.loads(_get(srv, "/api/estado", cab)[1])
+        assert estado["operativo"]["casos"][0]["revision"]
+        assert estado["nivel"] != "ok"
+        datos["accion"] = "resolver"
+        assert _post(srv, datos, cab)[0] == 400
+        datos["solucion"] = "verificado"
+        assert _post(srv, datos, cab)[0] == 200
+        assert incidencias.panel(bitacora.LOG_DIR)["casos"][0]["cierre"]
+        assert not (bitacora.LOG_DIR / "registro_e1.json").exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_interfaz_incidencias_en_chromium(monitor_mod, empleados_json):
+    from playwright.sync_api import sync_playwright
+    from src import incidencias
+    incidencias.abrir(bitacora.LOG_DIR, "e1", "Entrada", "prueba <b>local</b>")
+    srv = _servidor(monitor_mod, empleados_json, "prueba")
+    try:
+        with sync_playwright() as p:
+            if not Path(p.chromium.executable_path).exists():
+                pytest.skip("Falta Chromium")
+            navegador = p.chromium.launch(headless=True)
+            pagina = navegador.new_page()
+            errores = []
+            pagina.on("pageerror", lambda error: errores.append(str(error)))
+            pagina.on("dialog", lambda dialog: dialog.accept())
+            pagina.set_default_timeout(12000)
+            pagina.goto(f"http://127.0.0.1:{srv.server_port}/?t=prueba")
+            pagina.locator("summary").filter(has_text="Incidencias").click()
+            fila = pagina.locator("#inc-filas tr")
+            fila.wait_for()
+            assert "<b>local</b>" in fila.inner_text()
+            assert fila.locator("b").count() == 0
+            fila.get_by_role("button", name="Revisar", exact=True).click()
+            fila.get_by_text("En revisión", exact=True).wait_for()
+            fila.get_by_role("button", name="Resolver", exact=True).click()
+            fila.locator("td").filter(has_text="verificado ·").wait_for()
+            assert incidencias.panel(bitacora.LOG_DIR)["casos"][0]["cierre"]
+            assert not errores
+            navegador.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()

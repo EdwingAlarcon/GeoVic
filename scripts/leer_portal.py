@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from src import bitacora, conciliacion, diagnostico_login as dl            # noqa: E402
 from src.geovictoria import Config                                         # noqa: E402
+from src.empleados import ausencia_vigente
+from src.control_concurrencia import reserva_empleado, InstanciaYaEnEjecucion
 import explorar_horas_portal as explorador                                 # noqa: E402
 
 PAUSA_ENTRE_EMPLEADOS_S = 5
@@ -63,7 +65,10 @@ def main() -> int:
     ap.add_argument("--rango", default="Últimos 7 dias", choices=["Ayer", "Últimos 7 dias", "Últimos 30 dias", "Este mes", "Mes anterior"])
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--forzar", action="store_true", help="no saltarse a quien tenga un marcaje programado cerca")
+    ap.add_argument("--automatico", action="store_true", help="Respetar ausencias y no forzar lecturas")
     args = ap.parse_args()
+    if args.automatico and (args.forzar or args.headless):
+        ap.error("La conciliación automática debe ser visible y sin --forzar")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -80,12 +85,19 @@ def main() -> int:
     print(f"Leyendo el portal de {len(todos)} empleado(s), rango «{args.rango}» (no se marca nada)…\n")
     for i, emp in enumerate(todos):
         eid = emp.get("id")
+        if args.automatico and (not plan or eid not in plan or ausencia_vigente(emp, hoy)):
+            resumen["saltados"] += 1
+            continue
         if not args.forzar and conciliacion.cerca_de_marcaje(plan, eid, datetime.now()):
             print(f"  {eid:8s} saltado: tiene un marcaje programado a menos de 10 min")
             resumen["saltados"] += 1
             continue
         try:
-            r = asyncio.run(leer_empleado(dl.con_password_en_claro(emp), args.rango, args.headless))
+            with reserva_empleado(bitacora.LOG_DIR, eid):
+                r = asyncio.run(leer_empleado(dl.con_password_en_claro(emp), args.rango, args.headless))
+        except InstanciaYaEnEjecucion:
+            resumen["saltados"] += 1
+            continue
         except Exception as e:                                           # un empleado con problemas no corta a los demás
             r = {"ok": False, "dias": {}, "motivo": str(e).splitlines()[0][:120]}
         if not r["ok"]:
@@ -106,7 +118,7 @@ def main() -> int:
             time.sleep(PAUSA_ENTRE_EMPLEADOS_S)
     print(f"\nLeídos: {resumen['leidos']}  saltados: {resumen['saltados']}  fallos: {resumen['fallos']}  "
           f"diferencias: {resumen['discrepancias']}")
-    return 0 if resumen["fallos"] == 0 else 1
+    return 0 if not resumen["fallos"] and (not args.automatico or resumen["leidos"]) else 1
 
 
 if __name__ == "__main__":

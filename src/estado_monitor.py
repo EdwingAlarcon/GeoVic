@@ -85,6 +85,25 @@ def _programada(emp: Dict, plan: Optional[Dict], ahora: datetime, accion: str) -
     return f"{hh:02d}:{mm:02d}:00"
 
 
+def _confirmaciones_marca(eventos, accion, marca, tipo):
+    """Una respuesta solo vale para el clic que la originó."""
+    for evento in eventos:
+        if evento.get("tipo") != "confirmacion" or evento.get("accion") != accion:
+            continue
+        if evento.get("tipo_marcaje") and evento["tipo_marcaje"] != tipo:
+            continue
+        if marca:
+            if marca.get("id_marca"):
+                if evento.get("id_marca") != marca["id_marca"]:
+                    continue
+            else:
+                # Registros antiguos: el evento solo tiene precisión de segundos.
+                hora, ts = _iso(marca.get("hora")), _iso(evento.get("ts"))
+                if hora and ts and ts < hora.replace(microsecond=0):
+                    continue
+        yield evento.get("confirmada")
+
+
 def _estado_accion(emp, accion, tipo_dia, ahora, registro, eventos_emp, plan) -> Dict:
     accion_portal = "Entrada" if accion == "entrada" else "Salida"
     clave_tipo = _TIPOS[tipo_dia][0 if accion == "entrada" else 1]
@@ -97,8 +116,8 @@ def _estado_accion(emp, accion, tipo_dia, ahora, registro, eventos_emp, plan) ->
                  if e.get("tipo") == "marcaje" and e.get("accion") == accion_portal and e.get("resultado") == "ok")
     intentos = sum(1 for e in eventos_emp
                    if e.get("tipo") == "marcaje" and e.get("esperada") == accion_portal)
-    confirmaciones = [e for e in eventos_emp if e.get("tipo") == "confirmacion" and e.get("accion") == accion_portal]
-    confirmada = confirmaciones[-1].get("confirmada") if confirmaciones else None
+    confirmaciones = list(_confirmaciones_marca(eventos_emp, accion_portal, marca, clave_tipo))
+    confirmada = confirmaciones[-1] if confirmaciones else None
     if confirmada is None and marca:
         # Sin confirmación propia, cualquier login posterior a la marca que vea el portal ofreciendo
         # ese mismo botón demuestra que la marca no quedó (el registro local la daba por hecha).
@@ -338,8 +357,8 @@ def marcajes_sin_confirmar(registro_hoy: Optional[Dict], eventos: List[Dict], em
         if not isinstance(marca, dict) or not marca.get("ejecutado") or marca.get("origen") == "portal":
             continue
         accion = "Entrada" if "ENTRADA" in tipo.upper() else "Salida"
-        resultados = [e.get("confirmada") for e in eventos
-                      if e.get("tipo") == "confirmacion" and e.get("emp_id") == emp_id and e.get("accion") == accion]
+        propios = (e for e in eventos if e.get("emp_id") == emp_id)
+        resultados = list(_confirmaciones_marca(propios, accion, marca, tipo))
         if resultados and resultados[-1] is not None:
             continue
         pendientes.append((tipo, accion))

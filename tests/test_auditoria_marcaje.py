@@ -321,13 +321,20 @@ def test_el_usuario_actual_se_puede_leer():
     assert cp.usuario_actual()
 
 
-def test_chromium_sin_sandbox_por_defecto_y_con_sandbox_si_se_pide(monkeypatch):
+@pytest.mark.parametrize("activo", [True, False])
+def test_playwright_recibe_sandbox_explicito(monkeypatch, activo):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
     from src import geovictoria as gv
-    monkeypatch.setattr(gv.Config, "SANDBOX", False)
-    assert "--no-sandbox" in gv.argumentos_chromium()
-    monkeypatch.setattr(gv.Config, "SANDBOX", True)
-    args = gv.argumentos_chromium()
-    assert "--no-sandbox" not in args and "--disable-dev-shm-usage" in args
+    monkeypatch.setattr(gv.Config, "SANDBOX", activo)
+    launch = AsyncMock()
+    asyncio.run(gv.lanzar_chromium(SimpleNamespace(chromium=SimpleNamespace(launch=launch)), False))
+    launch.assert_awaited_once()
+    opciones = launch.call_args.kwargs
+    assert opciones["chromium_sandbox"] is activo
+    assert opciones["headless"] is False
+    assert "--no-sandbox" not in opciones["args"]
 
 
 def _monitor():
@@ -391,3 +398,129 @@ def test_sin_permiso_sobre_el_guardia_no_se_confunde_con_ya_en_ejecucion(tmp_pat
     with pytest.raises(OSError) as e:
         cc.adquirir_instancia_unica(tmp_path)
     assert not isinstance(e.value, cc.InstanciaYaEnEjecucion)
+
+
+def test_confirmacion_obsoleta_no_anula_reintento(prog, monkeypatch, tmp_path):
+    monkeypatch.setattr(prog, "log_dir", tmp_path)
+    tipo = "ENTRADA SEMANA (L-V)"
+    marca = {"id_marca": "a", "ejecutado": True}
+    monkeypatch.setattr(prog, "leer_registro", lambda _: {LUNES.isoformat(): {tipo: marca}})
+
+    async def cambio_durante_consulta(**kwargs):
+        marca["id_marca"] = "b"
+        return "Entrada"
+
+    monkeypatch.setattr(prog, "verificar_estado", cambio_durante_consulta)
+    monkeypatch.setattr(prog, "anular_registro", lambda *a: pytest.fail("anulación obsoleta"))
+    prog.confirmar_marcaje_emp({"id": "e1", "nombre": "Test"}, tipo, "Entrada", id_marca="a")
+    assert marca["id_marca"] == "b"
+
+
+def test_reinicio_preserva_identidad_y_numero_reintento(prog, tmp_path, monkeypatch):
+    monkeypatch.setattr(prog, "log_dir", tmp_path)
+    monkeypatch.setattr(prog, "CONFIRMAR", True)
+    tipo = "ENTRADA SEMANA (L-V)"
+    id_marca = prog.guardar_registro("e1", tipo, reintento=2)
+    assert id_marca
+    anterior = dict(tipo="confirmacion", emp_id="e1", accion="Entrada",
+                    id_marca="anterior", confirmada=False)
+    monkeypatch.setattr(prog.bitacora, "leer_eventos", lambda: [anterior])
+    jobs = []
+    monkeypatch.setattr(prog, "_programar_confirmacion", lambda *a, **k: jobs.append(k))
+    assert prog._reconciliar_confirmaciones([_empleado()]) == 1
+    assert jobs[0]["id_marca"] == id_marca and jobs[0]["reintento"] == 2
+
+
+@pytest.mark.parametrize("activo", [True, False])
+def test_proceso_chromium_respeta_el_sandbox(monkeypatch, activo):
+    """Prueba local, sin credenciales ni navegación. Requiere Chromium instalado."""
+    import os
+    from pathlib import Path
+    import psutil
+    from playwright.async_api import async_playwright
+    from src import geovictoria as gv
+
+    async def comprobar():
+        async with async_playwright() as p:
+            if not Path(p.chromium.executable_path).exists():
+                pytest.skip("Chromium de Playwright no está instalado")
+            if activo and hasattr(os, "geteuid") and os.geteuid() == 0:
+                pytest.skip("Chromium con sandbox no admite root")
+            previos = {proc.pid for proc in psutil.Process().children(recursive=True)}
+            navegador = await gv.lanzar_chromium(p, headless=True)
+            try:
+                comandos = []
+                for proc in psutil.Process().children(recursive=True):
+                    if proc.pid in previos:
+                        continue
+                    try:
+                        args = proc.cmdline()
+                    except psutil.NoSuchProcess:
+                        continue
+                    if "--remote-debugging-pipe" in args and not any(a.startswith("--type=") for a in args):
+                        comandos.append(args)
+                assert len(comandos) == 1
+                assert ("--no-sandbox" in comandos[0]) is not activo
+            finally:
+                await navegador.close()
+
+    monkeypatch.setattr(gv.Config, "SANDBOX", activo)
+    asyncio.run(comprobar())
+
+
+@pytest.mark.parametrize("resultado", ["Entrada", None])
+def test_verificacion_horaria_no_reinicia_serie_ni_duplica_clics(prog, tmp_path, monkeypatch, resultado):
+    from datetime import datetime
+    empleado, tipo = _empleado(), "ENTRADA SEMANA (L-V)"
+    llamadas, agenda, alertas = [], [], []
+
+    class Reloj(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 26, 8, 5, 30)
+
+    async def marcar(**kwargs):
+        llamadas.append(kwargs["accion_esperada"])
+        return resultado
+
+    async def no_quedo(**kwargs):
+        return "Entrada"
+
+    monkeypatch.setattr(prog, "log_dir", tmp_path)
+    monkeypatch.setattr(prog, "datetime", Reloj)
+    monkeypatch.setattr(prog, "_scheduler", object())
+    monkeypatch.setattr(prog, "run", marcar)
+    monkeypatch.setattr(prog, "verificar_estado", no_quedo)
+    monkeypatch.setattr(prog, "verificar_estado_emp", lambda *a: "Entrada")
+    monkeypatch.setattr(prog, "_programar_reintento",
+                        lambda *args: (agenda.append(args[-1]) or True) if args[-1] <= 2 else False)
+    monkeypatch.setattr(prog, "alertar_fallo", lambda *a, **kw: alertas.append(a))
+    prog.ejecutar_marcaje_emp(empleado, tipo)
+    for numero in range(3):
+        if numero:
+            prog.reintentar_marcaje_emp(empleado, tipo, "Entrada", numero)
+        if resultado:
+            marca = prog.leer_registro("e1")[LUNES.isoformat()][tipo]
+            prog.confirmar_marcaje_emp(empleado, tipo, "Entrada", reintento=numero, id_marca=marca["id_marca"])
+        prog.verificar_pendientes_emp(empleado)
+        prog.entrada_semana_emp(empleado)
+    prog.reintentar_marcaje_emp(empleado, tipo, "Entrada", 2)
+    monkeypatch.setattr(prog, "_scheduler", None)
+    prog.verificar_pendientes_emp(empleado)
+    assert llamadas == ["Entrada"] * 3
+    assert agenda == [1, 2]
+    assert len(alertas) == 1
+    assert not prog.ya_se_ejecuto_hoy("e1", tipo)
+
+
+def test_reinicio_recupera_solo_el_reintento_restante(prog, tmp_path, monkeypatch):
+    empleado, tipo = _empleado(), "ENTRADA SEMANA (L-V)"
+    monkeypatch.setattr(prog, "log_dir", tmp_path)
+    monkeypatch.setattr(prog, "_scheduler", None)
+    monkeypatch.setattr(prog, "REINTENTOS_MAX", 2)
+    prog._intento_no_confirmado("e1", tipo, 1)
+    agenda = []
+    monkeypatch.setattr(prog, "_programar_reintento", lambda *args: agenda.append(args[-1]) or True)
+    monkeypatch.setattr(prog, "run", lambda **kwargs: pytest.fail("No debe repetirse el clic inicial"))
+    prog.ejecutar_marcaje_emp(empleado, tipo, validar_horario=False)
+    assert agenda == [2]

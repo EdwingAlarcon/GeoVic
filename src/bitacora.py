@@ -89,7 +89,8 @@ def leer_eventos(fecha: Optional[str] = None) -> List[Dict]:
     return eventos
 
 
-def escribir_latido(inicio: str, fase: str, plan: Dict, tick_scheduler: Optional[str] = None) -> None:
+def escribir_latido(inicio: str, fase: str, plan: Dict, tick_scheduler: Optional[str] = None,
+                    salud: Optional[Dict] = None) -> None:
     """Sobrescribe (de forma atómica) el archivo de latido. Nunca lanza excepciones.
 
     fase: "arrancando" mientras revisa pendientes, "activo" cuando el scheduler ya corre.
@@ -103,6 +104,7 @@ def escribir_latido(inicio: str, fase: str, plan: Dict, tick_scheduler: Optional
             "fase": fase,
             "tick_scheduler": tick_scheduler,
             "plan": plan,
+            "salud": dict(salud or {}),
         }
         LOG_DIR.mkdir(exist_ok=True)
         escribir_json_atomico(_ruta_latido(), datos, reintentos=3)

@@ -8,9 +8,11 @@ import json
 import logging
 import os
 import sys
+import subprocess
 import threading
+from uuid import uuid4
 from datetime import date, datetime, time, timedelta
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -22,7 +24,8 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src import bitacora
+from src import bitacora, incidencias
+from src.control_concurrencia import reserva_empleado
 from src.cache_estado import get_cache
 from src.control_concurrencia import InstanciaYaEnEjecucion, adquirir_instancia_unica, desactivar_seleccion_consola
 from src import credenciales, novedades, senal
@@ -130,7 +133,6 @@ _NOMBRES: Dict = {}   # id -> nombre, para anotar eventos que solo conocen el id
 _INICIO = datetime.now().isoformat(timespec="seconds")
 _FASE = "arrancando"  # "activo" cuando el scheduler ya corre
 _ULTIMO_TICK: Optional[str] = None
-_URL_SENAL: Optional[str] = None  # URL de la señal externa (secreta, solo en memoria) si está configurada
 
 
 # ---------------------------------------------------------------------------
@@ -161,14 +163,17 @@ def leer_registro(emp_id: str) -> dict:
     return {}
 
 
-def guardar_registro(emp_id: str, tipo_marcaje: str, variacion_minutos: int = 0, origen: str = "programador") -> None:
+def guardar_registro(emp_id: str, tipo_marcaje: str, variacion_minutos: int = 0, origen: str = "programador",
+                     reintento: int = 0) -> Optional[str]:
     """Guarda el marcaje de hoy. origen: "programador" (hizo el clic) o "portal" (se detectó ya hecho)."""
     try:
         registro = leer_registro(emp_id)
         hoy = date.today().isoformat()
         ahora = datetime.now()
 
+        id_marca = uuid4().hex
         registro.setdefault(hoy, {})[tipo_marcaje] = {
+            "id_marca": id_marca, "reintento": reintento,
             "ejecutado": True,
             "hora": ahora.isoformat(),
             "timestamp": ahora.timestamp(),
@@ -183,7 +188,8 @@ def guardar_registro(emp_id: str, tipo_marcaje: str, variacion_minutos: int = 0,
         bitacora.escribir_json_atomico(_registro_path(emp_id), registro)
 
         bitacora.registrar("registro", {"id": emp_id, "nombre": _NOMBRES.get(emp_id)},
-                           tipo_marcaje=tipo_marcaje, origen=origen)
+                           tipo_marcaje=tipo_marcaje, origen=origen, id_marca=id_marca)
+        return id_marca
 
     except Exception as e:
         logger.error(f"[{emp_id}] Error guardando registro: {e}")
@@ -254,7 +260,7 @@ def _avisar_turno_anterior_abierto(empleado: Dict, tipo_marcaje: str) -> None:
     _AVISADOS_TURNO_ABIERTO.add((emp_id, hoy))
     alertar_fallo(empleado["nombre"], tipo_marcaje,
                   f"tomada del portal, pero el turno del {abierto} quedó sin salida registrada: "
-                  "puede ser un turno abierto de ayer, revísalo en el portal")
+                  "puede ser un turno abierto de ayer, revísalo en el portal", emp_id=emp_id)
 
 
 def _guardar_desde_portal(empleado: Dict, tipo_marcaje: str, variacion_minutos: int = 0) -> None:
@@ -316,7 +322,8 @@ def verificar_estado_emp(emp_id: str, empleado: Dict) -> Optional[str]:
 # Alertas de fallo
 # ---------------------------------------------------------------------------
 
-def alertar_fallo(emp_nombre: str, tipo_marcaje: str, detalle: str = "no ejecutado") -> None:
+def alertar_fallo(emp_nombre: str, tipo_marcaje: str, detalle: str = "no ejecutado", *,
+                  emp_id: str = "") -> None:
     """Registra un fallo en alertas.log para monitoreo externo."""
     msg = f"{datetime.now().isoformat()} | ALERTA | {emp_nombre} | {tipo_marcaje} {detalle}\n"
     try:
@@ -326,8 +333,10 @@ def alertar_fallo(emp_nombre: str, tipo_marcaje: str, detalle: str = "no ejecuta
         logger.error(f"🚨 ALERTA: [{emp_nombre}] {tipo_marcaje} {detalle} — ver {alerta_file.name}")
     except Exception as e:
         logger.error(f"Error escribiendo alerta: {e}")
-    if _URL_SENAL:  # aviso externo inmediato (src/senal.py); sin datos, en otro hilo
-        senal.avisar_fallo_en_hilo(_URL_SENAL)
+    try:
+        incidencias.abrir(log_dir, emp_id, tipo_marcaje, detalle)
+    except Exception:
+        logger.exception("No se pudo guardar la incidencia. Consultar alertas.log")
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +366,8 @@ def _portal_refleja_marcaje_completado(tipo_marcaje: str, boton_disponible: Opti
 
 
 def _programar_confirmacion(empleado: Dict, tipo_marcaje: str, accion: str,
-                            demora: int = CONFIRMAR_DEMORA_SEG, intento: int = 1, reintento: int = 0) -> None:
+                            demora: int = CONFIRMAR_DEMORA_SEG, intento: int = 1, reintento: int = 0,
+                            id_marca: Optional[str] = None) -> None:
     """Agenda la confirmación independiente de un marcaje (un segundo login al portal).
 
     `reintento` es el número del reintento de marcaje que originó este clic (0 = el original).
@@ -365,11 +375,11 @@ def _programar_confirmacion(empleado: Dict, tipo_marcaje: str, accion: str,
     if not CONFIRMAR:
         return
     if _scheduler is None:  # marcaje hecho durante el arranque: se agenda cuando exista el scheduler
-        _cola_confirmaciones.append((empleado, tipo_marcaje, accion, demora, intento, reintento))
+        _cola_confirmaciones.append((empleado, tipo_marcaje, accion, demora, intento, reintento, id_marca))
         return
     try:
         _scheduler.add_job(
-            partial(confirmar_marcaje_emp, empleado, tipo_marcaje, accion, intento, reintento),
+            partial(confirmar_marcaje_emp, empleado, tipo_marcaje, accion, intento, reintento, id_marca),
             "date",
             run_date=datetime.now(_scheduler.timezone) + timedelta(seconds=demora),
             id=f"confirmar_{empleado['id']}_{tipo_marcaje}_{intento}",
@@ -380,8 +390,23 @@ def _programar_confirmacion(empleado: Dict, tipo_marcaje: str, accion: str,
         logger.warning(f"[{empleado['nombre']}] No se pudo agendar la confirmación de {tipo_marcaje}: {e}")
 
 
+def _reservar_empleado(funcion):
+    """Incluye las lecturas y escrituras previas al clic y la confirmación posterior."""
+    @wraps(funcion)
+    def protegido(empleado, *args, **kwargs):
+        try:
+            with reserva_empleado(log_dir, empleado["id"], ESPERA_BLOQUEO_EMP_S):
+                return funcion(empleado, *args, **kwargs)
+        except (InstanciaYaEnEjecucion, OSError) as exc:
+            logger.error("No se completó %s para %s: %s", funcion.__name__, empleado["id"], type(exc).__name__)
+            alertar_fallo(empleado["nombre"], funcion.__name__, "operación pendiente de revisión",
+                          emp_id=empleado["id"])
+    return protegido
+
+
+@_reservar_empleado
 def confirmar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, intento: int = 1,
-                          reintento: int = 0) -> None:
+                          reintento: int = 0, id_marca: Optional[str] = None) -> None:
     """Segundo login independiente: comprueba en el portal que el marcaje realmente quedó.
 
     Si el portal SIGUE ofreciendo el botón, el marcaje no quedó: se anula el registro local y se
@@ -390,6 +415,15 @@ def confirmar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, intent
     """
     emp_id, emp_nombre = empleado["id"], empleado["nombre"]
     tag = f"[{emp_nombre}]"
+
+    def vigente():
+        if not id_marca:
+            return True
+        marca = leer_registro(emp_id).get(date.today().isoformat(), {}).get(tipo_marcaje, {})
+        return marca.get("ejecutado") and (marca.get("id_marca") or marca.get("hora")) == id_marca
+
+    if not vigente():
+        return
     get_cache().invalidar(f"estado_{emp_id}")
     try:
         boton = asyncio.run(verificar_estado(empleado=empleado))
@@ -397,9 +431,11 @@ def confirmar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, intent
         logger.error(f"{tag} Error confirmando {tipo_marcaje}: {e}")
         boton = None
 
+    if not vigente():  # La marca pudo cambiar durante la consulta.
+        return
     confirmada = confirmacion_de(accion, boton)
     bitacora.registrar("confirmacion", empleado, accion=accion, tipo_marcaje=tipo_marcaje,
-                       confirmada=confirmada, boton=boton, intento=intento)
+                       confirmada=confirmada, boton=boton, intento=intento, id_marca=id_marca)
 
     if confirmada is True:
         logger.info(f"{tag} ✅ {tipo_marcaje} CONFIRMADO por el portal (ahora ofrece '{boton}')")
@@ -407,12 +443,14 @@ def confirmar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, intent
         logger.error(f"{tag} ❌ {tipo_marcaje} NO confirmado: el portal sigue ofreciendo '{boton}'")
         anular_registro(emp_id, tipo_marcaje, "el portal sigue ofreciendo el botón de esa acción")
         if not _programar_reintento(empleado, tipo_marcaje, accion, reintento + 1):
-            alertar_fallo(emp_nombre, tipo_marcaje, "NO CONFIRMADO por el portal")
+            alertar_fallo(emp_nombre, tipo_marcaje, "NO CONFIRMADO por el portal", emp_id=emp_id)
     else:
         logger.warning(f"{tag} ⚠️ Confirmación de {tipo_marcaje} no concluyente (botón: {boton})")
         if intento < 2:
             _programar_confirmacion(empleado, tipo_marcaje, accion, demora=300, intento=intento + 1,
-                                    reintento=reintento)
+                                    reintento=reintento, id_marca=id_marca)
+        else:
+            alertar_fallo(emp_nombre, tipo_marcaje, "confirmación inconclusa tras dos consultas", emp_id=emp_id)
 
 
 def _hora_programada(empleado: Dict, accion: str, dia: date) -> time:
@@ -469,6 +507,21 @@ def _ausente_hoy(empleado: Dict, registrar: bool = True) -> bool:
     return True
 
 
+def _intento_no_confirmado(emp_id, tipo_marcaje, reintento):
+    """Un clic sin resultado concluyente también consume presupuesto del día."""
+    datos = leer_registro(emp_id)
+    hoy = date.today().isoformat()
+    marca = datos.setdefault(hoy, {}).setdefault(tipo_marcaje, {})
+    marca.update(ejecutado=False, reintento=reintento, origen="programador",
+                 anulado="intento sin confirmación", anulado_en=datetime.now().isoformat())
+    bitacora.escribir_json_atomico(_registro_path(emp_id), datos)
+
+
+def _serie_anulada(marca):
+    return (marca.get("ejecutado") is False and marca.get("origen") == "programador"
+            and "reintento" in marca)
+
+
 def _reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, reintento: int) -> None:
     """Vuelve a intentar un marcaje que el portal no registró.
 
@@ -479,6 +532,10 @@ def _reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, rein
     tag = f"[{emp_nombre}]"
     hoy = date.today()
     if es_festivo(hoy) or hoy.weekday() == 6 or _ausente_hoy(empleado, registrar=False):
+        return
+    anterior = leer_registro(emp_id).get(hoy.isoformat(), {}).get(tipo_marcaje, {})
+    if anterior.get("ejecutado") or (_serie_anulada(anterior) and anterior["reintento"] >= reintento):
+        logger.info(f"{tag} Reintento obsoleto de {tipo_marcaje}: se omite")
         return
     get_cache().invalidar(f"estado_{emp_id}")
     logger.warning(f"{tag} 🔁 Reintento {reintento}/{REINTENTOS_MAX} de {tipo_marcaje}")
@@ -492,9 +549,9 @@ def _reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, rein
 
     if resultado:
         tipo_real = determinar_tipo_marcaje(resultado, hoy.weekday())
-        guardar_registro(emp_id, tipo_real, 0)
+        id_marca = guardar_registro(emp_id, tipo_real, 0, reintento=reintento)
         logger.info(f"{tag} ✅ Reintento {reintento} completado: {resultado} — guardado como '{tipo_real}'")
-        _programar_confirmacion(empleado, tipo_real, resultado, reintento=reintento)
+        _programar_confirmacion(empleado, tipo_real, resultado, reintento=reintento, id_marca=id_marca)
         return
 
     get_cache().invalidar(f"estado_{emp_id}")
@@ -503,8 +560,9 @@ def _reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, rein
         _guardar_desde_portal(empleado, tipo_marcaje, 0)
         logger.info(f"{tag} ℹ️ El portal ya refleja {tipo_marcaje} (botón: {boton}) — sincronizado")
         return
+    _intento_no_confirmado(emp_id, tipo_marcaje, reintento)
     if not _programar_reintento(empleado, tipo_marcaje, accion, reintento + 1):
-        alertar_fallo(emp_nombre, tipo_marcaje, f"no se pudo marcar tras {reintento} reintento(s)")
+        alertar_fallo(emp_nombre, tipo_marcaje, f"no se pudo marcar tras {reintento} reintento(s)", emp_id=emp_id)
 
 
 def _ejecutar_marcaje_emp(
@@ -571,6 +629,17 @@ def _ejecutar_marcaje_emp(
             logger.info("=" * 80)
             return None
 
+    anterior = leer_registro(emp_id).get(hoy.isoformat(), {}).get(tipo_marcaje, {})
+    if _serie_anulada(anterior):
+        # El cron y la verificación horaria no deben volver al intento cero.
+        # Tras reiniciar solo se recupera el siguiente reintento permitido.
+        siguiente = anterior["reintento"] + 1
+        if _scheduler is None and siguiente <= REINTENTOS_MAX:
+            if not _programar_reintento(empleado, tipo_marcaje, accion_esperada, siguiente):
+                alertar_fallo(emp_nombre, tipo_marcaje, "reintento fuera de plazo", emp_id=emp_id)
+        logger.info(f"{tag} {tipo_marcaje}: serie iniciada, no se repite el intento original")
+        return None
+
     logger.info(f"{tag} Validaciones OK — ejecutando {tipo_marcaje}...")
 
     try:
@@ -578,9 +647,9 @@ def _ejecutar_marcaje_emp(
 
         if accion:
             tipo_real = determinar_tipo_marcaje(accion, hoy.weekday())
-            guardar_registro(emp_id, tipo_real, variacion_minutos)
+            id_marca = guardar_registro(emp_id, tipo_real, variacion_minutos)
             logger.info(f"{tag} ✅ Marcaje completado: {accion} — guardado como '{tipo_real}'")
-            _programar_confirmacion(empleado, tipo_real, accion)
+            _programar_confirmacion(empleado, tipo_real, accion, id_marca=id_marca)
         else:
             # Revalidar estado del portal para evitar falsos negativos por ejecuciones
             # concurrentes o marcajes manuales ya realizados.
@@ -597,20 +666,23 @@ def _ejecutar_marcaje_emp(
             logger.warning(f"{tag} ⚠️ Marcaje no ejecutado")
             # Si el portal sigue ofreciendo ese botón, el marcaje no existe: se reintenta (sin alerta
             # todavía; la deja el último reintento si tampoco funciona).
-            if boton == accion_esperada and _programar_reintento(empleado, tipo_marcaje, accion_esperada, 1):
-                return accion
-            alertar_fallo(emp_nombre, tipo_marcaje)
+            if boton == accion_esperada:
+                _intento_no_confirmado(emp_id, tipo_marcaje, 0)
+                if _programar_reintento(empleado, tipo_marcaje, accion_esperada, 1):
+                    return accion
+            alertar_fallo(emp_nombre, tipo_marcaje, emp_id=emp_id)
 
         return accion
 
     except Exception as e:
         logger.error(f"{tag} Error ejecutando {tipo_marcaje}: {e}", exc_info=True)
-        alertar_fallo(emp_nombre, tipo_marcaje)
+        alertar_fallo(emp_nombre, tipo_marcaje, emp_id=emp_id)
         return None
     finally:
         logger.info("=" * 80)
 
 
+@_reservar_empleado
 def ejecutar_marcaje_emp(
     empleado: Dict,
     tipo_marcaje: str,
@@ -633,6 +705,7 @@ def ejecutar_marcaje_emp(
         bloqueo.release()
 
 
+@_reservar_empleado
 def reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, reintento: int) -> None:
     """Reintento con la misma exclusión por empleado que `ejecutar_marcaje_emp`."""
     bloqueo = _bloqueo_de(empleado["id"])
@@ -640,7 +713,7 @@ def reintentar_marcaje_emp(empleado: Dict, tipo_marcaje: str, accion: str, reint
         logger.warning(f"[{empleado['nombre']}] Reintento {reintento} de {tipo_marcaje}: otro proceso sigue "
                        f"marcando a esta persona tras {ESPERA_BLOQUEO_EMP_S} s — se agenda de nuevo")
         if not _programar_reintento(empleado, tipo_marcaje, accion, reintento):
-            alertar_fallo(empleado["nombre"], tipo_marcaje, f"reintento {reintento} no pudo ejecutarse")
+            alertar_fallo(empleado["nombre"], tipo_marcaje, f"reintento {reintento} no pudo ejecutarse", emp_id=empleado["id"])
         return
     try:
         _reintentar_marcaje_emp(empleado, tipo_marcaje, accion, reintento)
@@ -661,6 +734,7 @@ def entrada_semana_emp(empleado: Dict) -> None:
     ejecutar_marcaje_emp(empleado, tipo)
 
 
+@_reservar_empleado
 def salida_semana_emp(empleado: Dict) -> None:
     emp_id = empleado["id"]
     emp_nombre = empleado["nombre"]
@@ -696,6 +770,7 @@ def entrada_sabado_emp(empleado: Dict) -> None:
     ejecutar_marcaje_emp(empleado, tipo)
 
 
+@_reservar_empleado
 def salida_sabado_emp(empleado: Dict) -> None:
     emp_id = empleado["id"]
     emp_nombre = empleado["nombre"]
@@ -722,6 +797,7 @@ def salida_sabado_emp(empleado: Dict) -> None:
     ejecutar_marcaje_emp(empleado, tipo_salida)
 
 
+@_reservar_empleado
 def verificar_pendientes_emp(empleado: Dict) -> None:
     """Detecta y ejecuta marcajes pendientes para un empleado (PC iniciado tarde, etc.)."""
     emp_id = empleado["id"]
@@ -774,7 +850,7 @@ def verificar_pendientes_emp(empleado: Dict) -> None:
             ejecutar_marcaje_emp(empleado, tipo_entrada, validar_horario=False)
         else:
             logger.warning(f"{tag} MARCAJE PERDIDO: {tipo_entrada} — demasiado tarde (>12:00)")
-            alertar_fallo(emp_nombre, tipo_entrada)
+            alertar_fallo(emp_nombre, tipo_entrada, emp_id=emp_id)
 
     # --- Verificar salida pendiente ---
     if hora_actual > hora_salida and not ya_se_ejecuto_hoy(emp_id, tipo_salida):
@@ -791,7 +867,7 @@ def verificar_pendientes_emp(empleado: Dict) -> None:
             ejecutar_marcaje_emp(empleado, tipo_salida, validar_horario=False)
         else:
             logger.warning(f"{tag} MARCAJE PERDIDO: {tipo_salida} — demasiado tarde (>23:00)")
-            alertar_fallo(emp_nombre, tipo_salida)
+            alertar_fallo(emp_nombre, tipo_salida, emp_id=emp_id)
 
 
 
@@ -948,12 +1024,28 @@ def _tick_scheduler() -> None:
     _ULTIMO_TICK = datetime.now().isoformat(timespec="seconds")
 
 
+def _version_instalada():
+    base = Path(__file__).resolve().parents[1] / ".geovic-respaldos"
+    try:
+        for ruta in sorted(base.glob("*/verificado.txt"), reverse=True):
+            codigo = ruta.read_text(encoding="ascii").strip()
+            if len(codigo) == 12 and all(c in "0123456789abcdef" for c in codigo):
+                return codigo
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
+_SALUD = {"paquete": _version_instalada(), "sandbox": Config.SANDBOX, "vida": "sin configurar", "incidencias": False,
+          "conciliacion": "manual"}
+
+
 def _iniciar_latido() -> None:
     """Hilo que escribe el latido cada 20 s desde el arranque (también mientras revisa pendientes)."""
     def bucle() -> None:
         espera = threading.Event()
         while True:
-            bitacora.escribir_latido(_INICIO, _FASE, _PLAN, _ULTIMO_TICK)
+            bitacora.escribir_latido(_INICIO, _FASE, _PLAN, _ULTIMO_TICK, _SALUD)
             espera.wait(20)
 
     threading.Thread(target=bucle, name="latido", daemon=True).start()
@@ -961,7 +1053,16 @@ def _iniciar_latido() -> None:
 
 def _iniciar_senal() -> None:
     """Señal de vida externa (src/senal.py): solo si hay URL configurada."""
-    url, problema = senal.diagnosticar(Path(__file__).resolve().parent.parent)
+    raiz = Path(__file__).resolve().parent.parent
+    url, problema = senal.diagnosticar(raiz)
+    canal, error = senal.canal_incidencias(raiz, url)
+    if canal:
+        incidencias.iniciar(log_dir, canal)
+        _SALUD["incidencias"] = True
+    elif url or error:
+        aviso = error or "Incidencias solo locales: falta config/ping_incidencias.txt"
+        logger.warning(aviso)
+        bitacora.registrar("aviso", mensaje=aviso)
     if not url:
         if problema:  # hay configuración pero no sirve: sin esto la señal quedaría apagada sin que nadie lo note
             logger.warning(f"⚠️ Señal externa DESACTIVADA: {problema}")
@@ -970,28 +1071,49 @@ def _iniciar_senal() -> None:
             logger.info("📡 Señal externa desactivada (sin config/ping_url.txt)")
         return
 
+    _SALUD["vida"] = "esperando"
+
     def avisar(ok: bool, error: str) -> None:
+        _SALUD["vida"] = "último envío correcto" if ok else "error de envío"
         if ok:
             logger.info("📡 Señal externa enviada: te avisarán si deja de llegar")
         else:
             logger.warning(f"⚠️ No se pudo enviar la señal externa: {error}")
 
-    global _URL_SENAL
-    _URL_SENAL = url
     senal.Emisor(url, avisar=avisar,
                  sano=lambda: senal.programador_sano(_FASE, _ULTIMO_TICK, _INICIO, datetime.now())).start()
+
+
+def _conciliar_diario():
+    """Proceso aislado de solo lectura, visible, sin forzar consultas cerca del turno."""
+    if date.today().weekday() == 6 or es_festivo(date.today()):
+        return
+    raiz = Path(__file__).resolve().parent.parent
+    try:
+        proceso = subprocess.run([sys.executable, str(raiz / "scripts" / "leer_portal.py"), "--automatico"],
+                                 cwd=raiz, timeout=3600, check=False)
+        ok = proceso.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    _SALUD["conciliacion"] = ("completada " if ok else "revisar ") + datetime.now().isoformat(timespec="minutes")
+    bitacora.registrar("conciliacion", ok=ok)
 
 
 def _preparar_scheduler(scheduler: BlockingScheduler) -> None:
     """Deja el scheduler disponible para agendar confirmaciones y añade el job de latido."""
     global _scheduler
     _scheduler = scheduler
+    if os.getenv("GEOVICTORIA_CONCILIACION_DIARIA") == "1":
+        scheduler.add_job(_conciliar_diario, CronTrigger(hour=19, minute=0, timezone="America/Bogota"),
+                          id="conciliacion_diaria", max_instances=1, coalesce=True)
+        _SALUD["conciliacion"] = "diaria 19:00"
     scheduler.add_job(_tick_scheduler, IntervalTrigger(seconds=20), id="tick_scheduler",
                       name="Latido del scheduler", max_instances=1, coalesce=True)
     pendientes = list(_cola_confirmaciones)
     _cola_confirmaciones.clear()
-    for empleado, tipo, accion, demora, intento, reintento in pendientes:
-        _programar_confirmacion(empleado, tipo, accion, demora=min(demora, 30), intento=intento, reintento=reintento)
+    for empleado, tipo, accion, demora, intento, reintento, id_marca in pendientes:
+        _programar_confirmacion(empleado, tipo, accion, demora=min(demora, 30), intento=intento,
+                                reintento=reintento, id_marca=id_marca)
     reintentos = list(_cola_reintentos)
     _cola_reintentos.clear()
     for empleado, tipo, accion, reintento in reintentos:
@@ -1014,7 +1136,10 @@ def _reconciliar_confirmaciones(empleados: List[Dict]) -> int:
         try:
             registro_hoy = leer_registro(emp["id"]).get(hoy, {})
             for tipo, accion in marcajes_sin_confirmar(registro_hoy, eventos, emp["id"]):
-                _programar_confirmacion(emp, tipo, accion, demora=30 + 10 * agendadas)
+                marca = registro_hoy[tipo]
+                _programar_confirmacion(emp, tipo, accion, demora=30 + 10 * agendadas,
+                                        reintento=marca.get("reintento", 0),
+                                        id_marca=marca.get("id_marca") or marca.get("hora"))
                 agendadas += 1
         except Exception as e:
             logger.warning(f"[{emp.get('nombre', emp.get('id'))}] No se pudo reconciliar confirmaciones: {e}")
@@ -1027,7 +1152,7 @@ def _marcar_fase_activa() -> None:
     global _FASE
     _FASE = "activo"
     _tick_scheduler()
-    bitacora.escribir_latido(_INICIO, _FASE, _PLAN, _ULTIMO_TICK)
+    bitacora.escribir_latido(_INICIO, _FASE, _PLAN, _ULTIMO_TICK, _SALUD)
 
 
 def job_listener(event) -> None:

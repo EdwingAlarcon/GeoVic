@@ -17,4 +17,5 @@ novedades.json
 nombres.json
 monitor_token.txt
 ping_url.txt
+ping_incidencias.txt
 autoreinicio.txt

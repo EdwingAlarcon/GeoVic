@@ -317,3 +317,22 @@ def test_una_confirmacion_propia_manda_sobre_el_estado_observado():
     ev = [{"tipo": "estado_portal", "emp_id": "e1", "ts": "2026-10-26T08:01:30", "boton": "Entrada"},
           {"tipo": "confirmacion", "emp_id": "e1", "ts": "2026-10-26T08:02:00", "accion": "Entrada", "confirmada": True}]
     assert entrada(estado([emp()], registros={"e1": reg}, eventos=ev))["estado"] == "confirmada"
+
+
+def test_reinicio_no_confunde_rechazo_anterior_con_nuevo_clic():
+    registros = registro(hora="2026-10-26T08:04:00")
+    hoy = registros["2026-10-26"]
+    eventos = [dict(_conf(confirmada=False), ts="2026-10-26T08:02:00")]
+    assert em.marcajes_sin_confirmar(hoy, eventos, "e1")
+    assert entrada(estado([emp()], {"e1": registros}, eventos))["estado"] == "marcada"
+
+
+def test_id_marca_descarta_respuestas_tardias_incluso_en_el_mismo_segundo():
+    registros = registro()
+    hoy = registros["2026-10-26"]
+    next(iter(hoy.values()))["id_marca"] = "nuevo"
+    eventos = [dict(_conf(confirmada=True), id_marca="viejo")]
+    assert em.marcajes_sin_confirmar(hoy, eventos, "e1")
+    eventos += [dict(_conf(), id_marca="nuevo"), dict(_conf(confirmada=False), id_marca="viejo")]
+    assert not em.marcajes_sin_confirmar(hoy, eventos, "e1")
+    assert entrada(estado([emp()], {"e1": registros}, eventos))["estado"] == "confirmada"

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python scripts/verificar_secretos.py

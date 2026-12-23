@@ -1,0 +1,39 @@
+name: Verificación GeoVic
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 13 * * 2'
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python scripts/verificar_secretos.py
+      - run: python -m pip install -r requirements.txt
+      - run: python -m playwright install chromium
+      - run: python -m pytest -q
+  dependencias:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install pip-audit
+      - run: python -m pip_audit -r requirements.txt --no-deps --disable-pip

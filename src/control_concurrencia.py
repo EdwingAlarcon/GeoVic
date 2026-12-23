@@ -88,6 +88,44 @@ def _adquirir_flock(guard_path: Path):
     return archivo
 
 
+_local = threading.local()
+
+
+@contextlib.contextmanager
+def reserva_empleado(directorio: Path, empleado_id: str, espera: float = 0):
+    """Exclusión entre procesos, reentrante en el hilo del job. No borrar los guardias."""
+    import hashlib
+    import time
+    clave = hashlib.sha256(empleado_id.encode()).hexdigest()
+    ruta = Path(directorio).resolve() / ("persona_" + clave + ".guard")
+    if not hasattr(_local, "reservas"):
+        _local.reservas = set()
+    if ruta in _local.reservas:
+        yield
+        return
+    fin = time.monotonic() + espera
+    while True:
+        try:
+            recurso = (_adquirir_archivo_exclusivo_windows(ruta) if sys.platform == "win32"
+                       else _adquirir_flock(ruta))
+            break
+        except InstanciaYaEnEjecucion:
+            restante = fin - time.monotonic()
+            if restante <= 0:
+                raise
+            time.sleep(min(restante, 0.2))
+    _local.reservas.add(ruta)
+    try:
+        yield
+    finally:
+        _local.reservas.remove(ruta)
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(recurso))
+        else:
+            recurso.close()
+
+
 def desactivar_seleccion_consola() -> bool:
     """Desactiva la "selección rápida" de la consola de Windows; True si quedó desactivada.
 

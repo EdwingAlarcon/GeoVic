@@ -10,7 +10,7 @@ horarios). Para probarla: python src/senal.py
 import os
 import ssl
 import threading
-import time
+from urllib.parse import urlsplit
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +20,6 @@ VAR_ENTORNO = "GEOVICTORIA_PING_URL"
 NOMBRE_ARCHIVO = "ping_url.txt"
 INTERVALO_S = 120
 TIMEOUT_S = 10
-FALLO_ESPERA_S = 300     # separación mínima entre dos avisos de fallo
 TICK_MAXIMO_S = 120      # el scheduler marca un tick cada 20 s
 ARRANQUE_MAXIMO_S = 900  # al arrancar revisa pendientes antes de activar el scheduler
 
@@ -87,35 +86,29 @@ def url_fallo(url: str) -> str:
     return url.split("?")[0].rstrip("/") + "/fail"
 
 
-_bloqueo_fallo = threading.Lock()
-_ultimo_fallo: Optional[float] = None
-
-
-def avisar_fallo(url: str, enviar_fn: Callable[[str], Optional[str]] = enviar,
-                 ahora: Callable[[], float] = time.monotonic) -> Optional[str]:
-    """Marca el check como FALLIDO en el servicio externo: un marcaje no se pudo completar ni con reintentos.
-
-    El servicio manda su aviso de inmediato, sin esperar los 15 min de gracia. La señal de vida normal vuelve a
-    ponerlo en verde en el siguiente latido (<=2 min), así que llega un aviso de caída y otro de recuperación.
-    No envía ningún dato (ni nombre ni horario): el detalle está en el monitor. Como mucho una vez cada
-    FALLO_ESPERA_S, para que varios fallos seguidos (p. ej. el portal caído) no inunden. Devuelve el tipo de
-    error o None. Nunca lanza.
-    """
-    global _ultimo_fallo
+def canal_incidencias(raiz, vida, entorno=None):
+    """El segundo destino debe tener otra URL base y no incluir sufijos de estado."""
+    entorno = os.environ if entorno is None else entorno
+    valor = entorno.get("GEOVICTORIA_INCIDENCIAS_URL", "").strip()
+    if not valor:
+        try:
+            valor = (Path(raiz) / "config" / "ping_incidencias.txt").read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            return None, None
+        except (UnicodeError, OSError):
+            return None, "No se pudo leer config/ping_incidencias.txt"
     try:
-        with _bloqueo_fallo:
-            ahora_s = ahora()
-            if _ultimo_fallo is not None and ahora_s - _ultimo_fallo < FALLO_ESPERA_S:
-                return None
-            _ultimo_fallo = ahora_s
-        return enviar_fn(url_fallo(url))
-    except Exception as e:
-        return type(e).__name__
-
-
-def avisar_fallo_en_hilo(url: str) -> None:
-    """Igual que avisar_fallo pero sin bloquear al que llama (una red lenta no debe retrasar un marcaje)."""
-    threading.Thread(target=avisar_fallo, args=(url,), name="senal-fallo", daemon=True).start()
+        partes = urlsplit(valor)
+        ruta = partes.path.rstrip("/")
+        if (partes.scheme != "https" or not partes.hostname or partes.username or not ruta
+                or partes.fragment or partes.query or any(c.isspace() for c in valor)
+                or ruta.endswith(("/fail", "/start", "/log"))):
+            raise ValueError
+        if vida and urlsplit(vida).path.rstrip("/") == ruta:
+            return None, "Usa un check distinto para las incidencias"
+    except ValueError:
+        return None, "URL inválida para el canal de incidencias"
+    return valor.rstrip("/"), None
 
 
 class Emisor(threading.Thread):

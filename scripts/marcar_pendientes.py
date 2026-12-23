@@ -16,6 +16,7 @@ Es lo que ejecuta el botón "Marcar pendientes" del monitor. A diferencia de mar
 No imprime usuarios ni contraseñas.
 """
 import asyncio
+from uuid import uuid4
 import json
 import os
 import sys
@@ -28,6 +29,7 @@ sys.path.insert(0, str(REPO))
 
 from src import bitacora
 from src.empleados import ausencia_vigente, cargar_empleados
+from src.control_concurrencia import reserva_empleado, InstanciaYaEnEjecucion
 from src.estado_monitor import confirmacion_de
 from src.festivos_colombia import es_festivo
 from src.geovictoria import run, verificar_estado
@@ -63,20 +65,22 @@ def _ruta_registro(emp_id: str) -> Path:
     return bitacora.LOG_DIR / ("registro_ejecuciones.json" if emp_id == "default" else f"registro_{emp_id}.json")
 
 
-def guardar_registro(emp_id: str, tipo: str, origen: str, ejecutado: bool = True) -> None:
+def guardar_registro(emp_id: str, tipo: str, origen: str, ejecutado: bool = True, id_marca: str = "") -> str:
     ruta = _ruta_registro(emp_id)
     try:
         registro = json.loads(ruta.read_text(encoding="utf-8")) if ruta.exists() else {}
     except ValueError:
         registro = {}
     ahora = datetime.now()
+    id_marca = id_marca or uuid4().hex
     registro.setdefault(date.today().isoformat(), {})[tipo] = {
-        "ejecutado": ejecutado, "hora": ahora.isoformat(), "timestamp": ahora.timestamp(),
+        "id_marca": id_marca, "ejecutado": ejecutado, "hora": ahora.isoformat(), "timestamp": ahora.timestamp(),
         "variacion_minutos": 0, "origen": origen,
     }
     for fecha in sorted(registro.keys(), reverse=True)[30:]:
         del registro[fecha]
     bitacora.escribir_json_atomico(ruta, registro)
+    return id_marca
 
 
 def marcar(emp: Dict, accion: str) -> str:
@@ -87,13 +91,13 @@ def marcar(emp: Dict, accion: str) -> str:
     bitacora.registrar("marcaje_manual", emp, accion=accion, resultado="ok" if resultado else "no_realizado")
 
     if resultado:
-        guardar_registro(emp_id, tipo, "manual")
+        id_marca = guardar_registro(emp_id, tipo, "manual")
         boton = asyncio.run(verificar_estado(empleado=emp))
         confirmada = confirmacion_de(accion, boton)
         bitacora.registrar("confirmacion", emp, accion=accion, tipo_marcaje=tipo, confirmada=confirmada,
-                           boton=boton, intento=1, via="marcaje_manual")
+                           boton=boton, intento=1, via="marcaje_manual", id_marca=id_marca)
         if confirmada is False:
-            guardar_registro(emp_id, tipo, "manual", ejecutado=False)
+            guardar_registro(emp_id, tipo, "manual", ejecutado=False, id_marca=id_marca)
             return f"✖ {nombre}: {accion} NO quedó en el portal (sigue ofreciendo '{boton}')"
         if confirmada:
             return f"✔ {nombre}: {accion} marcada y confirmada"
@@ -135,7 +139,12 @@ def main(argumentos: List[str]) -> int:
             print(f"⏭ {emp['nombre']}: otro proceso lo está atendiendo ahora; se omite")
         else:
             try:
-                linea = marcar(emp, accion)
+                with reserva_empleado(bitacora.LOG_DIR, emp_id):
+                    if esta_ocupado(bitacora.leer_eventos(), emp_id, datetime.now(), os.getpid()):
+                        raise InstanciaYaEnEjecucion(emp_id)
+                    linea = marcar(emp, accion)
+            except InstanciaYaEnEjecucion:
+                linea = f"⏭ {emp['nombre']}: ocupado; se omite"
             except Exception as e:  # un fallo con un empleado no debe frenar al resto
                 linea = f"✖ {emp['nombre']}: error inesperado ({type(e).__name__})"
             print(linea)

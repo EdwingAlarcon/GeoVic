@@ -117,3 +117,31 @@ def construir(registros: Dict[str, Dict], empleados: List[Dict], dias: int, hoy:
                 "raros": sum(1 for m in fila["marcas"][accion].values() if m["raro"])}
         filas.append(fila)
     return {"dias": dias_con_datos, "dias_pedidos": dias, "umbral_s": UMBRAL_S, "empleados": filas}
+
+
+def estadisticas(hoy, dias, leer_eventos):
+    """Agregados diarios sin datos personales. Último resultado por intento identificado."""
+    filas = []
+    for n in reversed(range(min(DIAS_MAX, max(1, dias)))):
+        dia = hoy - timedelta(days=n)
+        resultados, tiempos = {}, []
+        errores = alertas = 0
+        for i, evento in enumerate(leer_eventos(dia.strftime("%Y%m%d"))):
+            if not isinstance(evento, dict):
+                continue
+            tipo = evento.get("tipo")
+            if tipo == "confirmacion":
+                resultados[str(evento.get("id_marca") or i)] = evento.get("confirmada")
+            elif tipo == "login":
+                if type(evento.get("ms")) is int and evento["ms"] >= 0:
+                    tiempos.append(evento["ms"])
+                errores += evento.get("ok") is False
+            elif tipo == "alerta":
+                alertas += 1
+        if resultados or tiempos or errores or alertas:
+            ok = sum(x is True for x in resultados.values())
+            filas.append(dict(fecha=dia.isoformat(), consultas=len(resultados), confirmadas=ok,
+                              porcentaje=round(100 * ok / len(resultados), 1) if resultados else None,
+                              login_ms=round(sum(tiempos) / len(tiempos)) if tiempos else None,
+                              errores=errores, alertas=alertas))
+    return filas

@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 
 from src import diagnostico_login as dl
-from src.geovictoria import _SEL, Config, _crear_contexto_browser, argumentos_chromium, wait_for_iframe
+from src.geovictoria import _SEL, Config, _crear_contexto_browser, lanzar_chromium, wait_for_iframe
 
 LOGS = Path(__file__).parent.parent / "src" / "logs"
 
@@ -328,7 +328,7 @@ async def explorar(emp: dict, headless: bool, url: str, captura: bool, informe: 
                  "url_tras_login": "", "iframe_del_portal": None, "marcos": [], "horas": [], "mapa": [], "tablas": [],
                  "navegacion": None, "informe": None, "captura": "", "error": ""}
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=headless, args=argumentos_chromium())
+        browser = await lanzar_chromium(p, headless)
         try:
             context = await browser.new_context(**_crear_contexto_browser())
             page = await context.new_page()

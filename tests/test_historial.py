@@ -105,3 +105,14 @@ def test_la_salida_no_lleva_credenciales_ni_campos_ajenos():
                                                               "password": "SECRETO", "usuario": "ana@x.test"}}}}
     texto = str(historial.construir(reg, [{"id": "emp1", "nombre": "Ana", "usuario": "ana@x.test", "password": "SECRETO"}], 14, HOY))
     assert "SECRETO" not in texto and "ana@x.test" not in texto
+
+
+def test_estadisticas_toman_ultima_consulta_y_no_exponen_datos():
+    from datetime import date
+    from src.historial import estadisticas
+    eventos = [{"tipo": "confirmacion", "id_marca": "abc", "confirmada": valor}
+               for valor in (None, True)]
+    eventos += [{"tipo": "login", "ms": 40, "ok": False, "nombre": "privado"}, {"tipo": "alerta"}]
+    assert estadisticas(date(2026, 10, 26), 1, lambda _: eventos) == [
+        dict(fecha="2026-10-26", consultas=1, confirmadas=1, porcentaje=100,
+             login_ms=40, errores=1, alertas=1)]

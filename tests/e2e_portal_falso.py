@@ -118,7 +118,10 @@ def main() -> int:
         ruta_emp = sandbox / "config" / "employees.json"
         ruta_emp.write_text(json.dumps(empleados), encoding="utf-8")
 
+        # No heredar canales reales, tokens ni la conciliación diaria durante el ensayo.
         env = dict(os.environ, GEOVICTORIA_LOGIN_URL=url, GEOVICTORIA_HEADLESS="1",
+                   GEOVICTORIA_PING_URL="", GEOVICTORIA_INCIDENCIAS_URL="", GEOVICTORIA_MONITOR_TOKEN="",
+                   GEOVICTORIA_CONCILIACION_DIARIA="0", GEOVICTORIA_REINTENTOS="2", GEOVICTORIA_CONFIRMAR="1",
                    GEOVICTORIA_CONFIRMAR_DEMORA="15", GEOVICTORIA_REINTENTO_DEMORA="15", PYTHONIOENCODING="utf-8")
         procesos.append(subprocess.Popen([sys.executable, "src/programador.py"], cwd=sandbox, env=env,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
