@@ -14,7 +14,7 @@ pytest==9.0.3
 
 # --- Transitivas (fijadas también, para que dos instalaciones den exactamente lo mismo) ---
 greenlet==3.5.1            # playwright
-pyee==13.0.1               # playwright
+pyee==16.1.1               # playwright
 typing_extensions==4.15.0  # pyee
 tzlocal==5.3.1             # apscheduler
 tzdata==2026.2             # tzlocal / zonas horarias en Windows
