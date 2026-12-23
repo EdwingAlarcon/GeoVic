@@ -7,7 +7,7 @@
 # --- Directas ---
 playwright==1.60.0
 python-dotenv==1.2.2
-apscheduler==3.11.2        # nunca 4.x: API incompatible (el programador usa BlockingScheduler de la 3.x)
+apscheduler==3.11.3        # nunca 4.x: API incompatible (el programador usa BlockingScheduler de la 3.x)
 psutil==7.2.2
 truststore==0.10.5         # señal externa (src/senal.py): valida certificados con el motor de Windows
 pytest==9.0.3
